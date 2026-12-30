@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "matdecl-xml"
 version = "0.1.0"
 description = "Zero-dependency, XXE-safe IPC-1752A/B & IEC 62474 Material Declaration XML parser and RoHS 3 / REACH SVHC (Feb 2026) / EU PFAS & POPs compliance screener CLI."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
   { name = "Everlasting Data Labs", email = "11703100+cuhuuhoang@users.noreply.github.com" },
@@ -16,6 +17,7 @@ maintainers = [
   { name = "Everlasting Data Labs", email = "11703100+cuhuuhoang@users.noreply.github.com" },
 ]
 keywords = [
+  "ipc-1752",
   "ipc-1752a",
   "ipc-1752b",
   "iec-62474",
@@ -36,7 +38,6 @@ classifiers = [
   "Intended Audience :: Developers",
   "Intended Audience :: Manufacturing",
   "Intended Audience :: Science/Research",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -57,9 +58,13 @@ Issues = "https://github.com/everlasting-data-labs/matdecl-xml/issues"
 
 [project.scripts]
 matdecl = "matdecl.cli:main"
+matdecl-xml = "matdecl.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+matdecl = ["py.typed"]

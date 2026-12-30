@@ -35,6 +35,8 @@ Requires **Python 3.10+** (zero third-party runtime dependencies):
 pip install matdecl-xml
 ```
 
+Installs both the `matdecl` and `matdecl-xml` CLI commands. Source repository: [`everlasting-data-labs/matdecl-xml`](https://github.com/everlasting-data-labs/matdecl-xml).
+
 Or run directly from source without installing anything:
 
 ```bash
