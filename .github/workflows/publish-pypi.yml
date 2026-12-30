@@ -3,7 +3,7 @@
 #   Owner             : everlasting-data-labs
 #   Repository        : matdecl-xml
 #   Workflow name     : publish-pypi.yml
-#   Environment name  : (leave blank)
+#   Environment name  : pypi
 name: Publish to PyPI
 
 on:
@@ -58,6 +58,7 @@ jobs:
     name: Publish distributions to PyPI (OIDC)
     runs-on: ubuntu-latest
     needs: [build]
+    environment: pypi
     permissions:
       id-token: write
 
