@@ -1,0 +1,145 @@
+# matdecl-xml
+
+**Zero-dependency, XXE-safe Python 3.10+ parser and hardware compliance screener for IPC-1752A, IPC-1752B (+ SCIP), and IEC 62474 Material Declaration XML files.**
+
+Screen supplier Full Material Declarations (FMDs) and compliance XMLs directly in your terminal or hardware CI/CD pipeline against **EU RoHS 3 (with Annex III exemptions)**, **ECHA REACH SVHC (aligned through the Feb 4, 2026 253-entry Candidate List)**, **EU PFAS / EU POPs**, and optional **Custom OEM RSL CSV watchlists** — 100% locally with **zero external packages** and **zero network calls**.
+
+> **Need multi-sheet Excel (`.xlsx`) BOM Rollups without installing Python?**  
+> Try **[BomXML Rollup](https://bomxml.cuhuuhoang.com)** — a 100% browser-local (zero-upload NDA-safe) web tool built on the same screening engine that converts batches of IPC-1752A/B & IEC 62474 XMLs into a 4-tab `.xlsx` compliance workbook (`Free` up to 5 XMLs, `$59` Pro Unlimited, `$149` Hardware Team 5-seat packs).
+
+---
+
+## Key Features
+
+- **Unified Standards Support:**
+  - **IPC-1752A** — Class D (Full Material Disclosure / `<HomogeneousMaterialList>`) and Class C (`<QueryList>` + `<SubstanceCategoryList>`)
+  - **IPC-1752B** — Class D/C including ECHA SCIP `<ArticleCategoryList>` and `<SafeUseList>` metadata
+  - **IEC 62474** — `<CompositionDeclaration>` (`<Material>`/`<Substance>`) and `<ComplianceDeclaration>` (`<DSList>`/`<DS>`)
+- **Hardened XXE-Safe XML Parsing (Pure Stdlib):**
+  - Explicitly rejects `<!DOCTYPE>`, `<!ENTITY>`, `<!ELEMENT>`, `<!ATTLIST>`, and `<!NOTATION>` declarations before parsing, plus parser-level `expat` handler guards, 25 MiB size limit, nesting depth cap (`64`), and element count cap (`250,000`).
+- **Dual-Scope Compliance Engine:**
+  - **EU RoHS 3 (`2011/65/EU` + `2015/863`):** Evaluates homogeneous-material concentration against `1,000 ppm` (`100 ppm` strict threshold for Cadmium!) and normalizes 16 common Annex III exemptions (`7(c-I)` → `7(c)-I`, `6c` → `6(c)`).
+  - **ECHA REACH SVHC (Feb 4, 2026, 253-entry Candidate List):** Aggregates mass per CAS across the full article for **Article 33 / SCIP** (`>1,000 ppm` / `0.1 wt%`) while separately flagging homogeneous-material exceedances for CJEU C-106/14 sub-article review. Covers recent additions including **n-Hexane**, **Bisphenol AF (Feb 2026)**, and **DBDPE (Nov 2025)**.
+  - **EU PFAS & EU POPs:** Flags ultra-strict trace limits (`25 ppb` / `0.025 ppm` for PFOA, PFHxS, PFHxA, C9–C14 PFCAs) plus electronics fluoropolymers (PTFE, PVDF, FEP, PFA, ETFE, FKM) for US EPA TSCA 8(a)(7) & EU Universal PFAS tracking.
+  - **Supplier Claim vs. Chemistry Audit:** Automatically catches declarations claiming `"RoHS Compliant"` whose actual FMD chemistry exceeds limits or relies on undeclared exemptions.
+- **CAS Normalization & Check-Digit Verification:** Normalizes noisy supplier strings (`CAS 007439-92-1` → `7439-92-1`) and validates standard CAS Registry Number check digits.
+- **CI/CD Ready:** Structured `table`, `json`, `csv-parts`, `csv-substances`, and `csv-alerts` (RFC 4180 formula-injection-neutralized) outputs with deterministic exit codes (`0` pass, `1` compliance fail, `2` parse/XXE error).
+
+---
+
+## Installation
+
+Requires **Python 3.10+** (zero third-party runtime dependencies):
+
+```bash
+pip install matdecl-xml
+```
+
+Or run directly from source without installing anything:
+
+```bash
+PYTHONPATH=src python3 -m matdecl demo
+```
+
+---
+
+## Quickstart
+
+### 1. Try the 3 Bundled Synthetic Fixtures (Zero Setup)
+
+```bash
+matdecl demo
+```
+
+Runs three clean-room fixtures covering:
+1. `HVRC-2512-1M0F_IPC1752A_ClassD.xml` — IPC-1752A Class D thick-film resistor with PbO (`1317-36-8`) under Annex III **`7(c)-I`** (`EXEMPT_AUDIT`) and B2O3 homogeneous review.
+2. `PWR-HD40-12P_IPC1752B_SVHC.xml` — IPC-1752B + SCIP connector flagging Lead `6(c)` (`12,600 ppm` article) and Nov 2025 SVHC **DBDPE** (`84852-53-9`, `45,000 ppm` article → **`SVHC_ART33_ALERT`**) plus **PTFE** (`9002-84-0`, `PFAS_FLUOROPOLYMER`).
+3. `CGA3E2X7R1H104K_IEC62474.xml` — Clean automotive MLCC capacitor (**`COMPLIANT`**).
+
+### 2. Scan Supplier Declarations (Files or Directory)
+
+```bash
+# Scan a directory recursively with terminal summary table
+matdecl scan ./supplier-fmds/
+
+# Output machine-readable JSON audit report (with SHA-256 evidence hashes)
+matdecl scan ./supplier-fmds/ --format json --include-substances -o compliance-audit.json
+
+# Export formula-safe CSV matrices
+matdecl scan ./supplier-fmds/ --format csv-parts -o parts.csv
+matdecl scan ./supplier-fmds/ --format csv-substances -o substances.csv
+matdecl scan ./supplier-fmds/ --format csv-alerts -o alerts.csv
+
+# Overlay a Custom OEM RSL / SVHC CSV watchlist (cas,name,list,threshold_ppm,notes)
+matdecl scan ./supplier-fmds/ --rsl ./oem-rsl.csv
+```
+
+### 3. Validate CAS Numbers Directly
+
+```bash
+matdecl check-cas "CAS 007439-92-1" 84852-53-9 7440-43-9 9002-84-0
+```
+
+### 4. Hardware CI/CD Gate (GitHub Actions Example)
+
+`matdecl scan` exits with `0` on pass, `1` on compliance failure, and `2` on malformed/XXE XML:
+
+```yaml
+name: BOM Material Compliance Check
+on: [push, pull_request]
+jobs:
+  matdecl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install matdecl-xml
+      - run: matdecl scan hardware/compliance-xml/ --fail-on action-required
+```
+
+Available `--fail-on` policies:
+- `action-required` *(default)* — fails (`1`) on RoHS 3 FAIL, REACH SVHC Art. 33 (`>1,000 ppm`), EU PFAS/POPs restricted exceedance, Custom RSL hit, or Supplier Claim Mismatch.
+- `rohs-only` — fails (`1`) strictly on unexempted RoHS 3 exceedances.
+- `strict` — fails (`1`) on any non-`COMPLIANT` verdict (including RoHS Annex III exemptions, SVHC homogeneous reviews, and PFAS fluoropolymer watchlist hits).
+- `none` — always exits `0` on valid XML (useful for reporting pipelines).
+
+---
+
+## Python Library API
+
+```python
+from matdecl import (
+    parse_material_declaration_file,
+    screen_bom_declarations,
+    export_audit_json,
+)
+
+decl = parse_material_declaration_file("supplier_part.xml")
+rollup = screen_bom_declarations([decl])
+
+print(rollup.parts[0].part_number, rollup.parts[0].overall_verdict)
+for alert in rollup.alerts:
+    print(alert.severity, alert.rule_engine, alert.cas_number, alert.measured_ppm)
+```
+
+---
+
+## Excel (`.xlsx`) Batch BOM Rollup & Team Packs
+
+For hardware, EMS, medical-device, and automotive teams who want a visual, NDA-safe workspace without scripting — including a formatted **4-sheet Excel (`.xlsx`) BOM Rollup workbook** (`1_Executive_BOM_Summary`, `2_Part_Compliance_Matrix`, `3_All_Substances_CAS`, `4_Flagged_SVHC_RoHS_Alerts`), interactive filters, and custom RSL uploads — use **[BomXML Rollup](https://bomxml.cuhuuhoang.com)**:
+
+- **100% browser-local:** strict `CSP: connect-src 'self'` with zero server file uploads.
+- **Free tier:** up to 5 XML declarations per batch.
+- **Pro Unlimited (`$59` one-time)** & **Hardware Team 5-Seat (`$149` one-time)** offline license packs.
+
+---
+
+## Regulatory Disclaimer
+
+`matdecl-xml` is a technical engineering screening utility aligned with public EU RoHS 3 (`2011/65/EU`, `2015/863`), ECHA REACH Candidate List (`253` entries through Feb 4, 2026), and EU POPs / PFAS references. It does not constitute legal advice; verify Annex III exemption expiration dates and sub-article boundaries against official ECHA / Official Journal publications for conformity assessment.
+
+## License
+
+MIT License — Copyright (c) 2026 Everlasting Data Labs.

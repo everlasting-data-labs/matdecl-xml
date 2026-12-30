@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MainDeclaration xmlns="http://www.ipc.org/3001" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.1">
+  <BusinessInfo mode="Distribute">
+    <Response date="2026-11-18" fieldLock="false">
+      <SupplyCompany name="Kestrel Passive Components Corp.">
+        <CompanyID authority="DUNS" identity="048291736"/>
+      </SupplyCompany>
+      <Contact name="Compliance Engineering Desk">
+        <Email address="compliance@kestrel-passives.example"/>
+      </Contact>
+    </Response>
+    <DeclarationInfo rohsStatement="Compliant with Exemption 7(c)-I" reachStatement="No Article SVHC > 0.1% w/w" effectiveDate="2026-11-18"/>
+  </BusinessInfo>
+  <Product unitType="Each">
+    <ProductID itemNumber="HVRC-2512-1M0F" itemName="High-Voltage Thick Film Chip Resistor 2512 1M Ohm 1%" version="Rev.D" manufacturingSite="Kaohsiung Plant 2">
+      <Amount UOM="mg" value="58.50"/>
+    </ProductID>
+    <HomogeneousMaterialList>
+      <HomogeneousMaterial name="Alumina Ceramic Substrate">
+        <Amount UOM="mg" value="49.20"/>
+        <SubstanceCategoryList>
+          <SubstanceCategory name="Ceramic Oxides">
+            <Substance name="Aluminum Oxide (Al2O3)">
+              <SubstanceID authority="CAS" identity="1344-28-1"/>
+              <Amount UOM="mg" value="47.23"/>
+            </Substance>
+            <Substance name="Silicon Dioxide">
+              <SubstanceID authority="CAS" identity="7631-86-9"/>
+              <Amount UOM="mg" value="1.97"/>
+            </Substance>
+          </SubstanceCategory>
+        </SubstanceCategoryList>
+      </HomogeneousMaterial>
+      <HomogeneousMaterial name="Thick-Film Resistive Glass Glaze">
+        <Amount UOM="mg" value="1.30"/>
+        <SubstanceCategoryList>
+          <SubstanceCategory name="Lead/Lead Compounds">
+            <SubstanceCatExemptionList>
+              <Exemption identity="7(c)-I" description="Lead in glass or ceramic other than dielectric ceramic in capacitors"/>
+            </SubstanceCatExemptionList>
+            <Substance name="Lead Monoxide (PbO) in Glass Matrix">
+              <SubstanceID authority="CAS" identity="1317-36-8"/>
+              <Amount UOM="mg" value="0.0416"/>
+            </Substance>
+          </SubstanceCategory>
+          <SubstanceCategory name="Borosilicate Glass Modifiers">
+            <Substance name="Diboron Trioxide (B2O3)">
+              <SubstanceID authority="CAS" identity="1303-86-2"/>
+              <Amount UOM="mg" value="0.0130"/>
+            </Substance>
+            <Substance name="Ruthenium Dioxide">
+              <SubstanceID authority="CAS" identity="12036-10-1"/>
+              <Amount UOM="mg" value="0.2454"/>
+            </Substance>
+            <Substance name="Silicon Dioxide">
+              <SubstanceID authority="CAS" identity="7631-86-9"/>
+              <Amount UOM="mg" value="1.0000"/>
+            </Substance>
+          </SubstanceCategory>
+        </SubstanceCategoryList>
+      </HomogeneousMaterial>
+      <HomogeneousMaterial name="Inner &amp; Outer Termination Plating">
+        <Amount UOM="mg" value="8.00"/>
+        <SubstanceCategoryList>
+          <SubstanceCategory name="Metals">
+            <Substance name="Silver">
+              <SubstanceID authority="CAS" identity="7440-22-4"/>
+              <Amount UOM="mg" value="2.40"/>
+            </Substance>
+            <Substance name="Nickel">
+              <SubstanceID authority="CAS" identity="7440-02-0"/>
+              <Amount UOM="mg" value="2.10"/>
+            </Substance>
+            <Substance name="Tin (Pure Matte)">
+              <SubstanceID authority="CAS" identity="7440-31-5"/>
+              <Amount UOM="mg" value="3.50"/>
+            </Substance>
+          </SubstanceCategory>
+        </SubstanceCategoryList>
+      </HomogeneousMaterial>
+    </HomogeneousMaterialList>
+  </Product>
+</MainDeclaration>

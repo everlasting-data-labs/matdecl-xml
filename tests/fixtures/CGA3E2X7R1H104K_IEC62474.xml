@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<IEC62474Declaration xmlns="http://std.iec.ch/iec62474" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="08.10">
+  <DocumentInfo>
+    <DocId>IEC-2026-44109</DocId>
+    <Date>2026-12-01</Date>
+    <Mode>Distribute</Mode>
+    <Responder>
+      <CompanyName>Aoba Ceramics &amp; Capacitors Ltd.</CompanyName>
+      <CompanyId authority="DUNS">690412885</CompanyId>
+    </Responder>
+  </DocumentInfo>
+  <DeclarationInfo rohsStatement="Compliant" reachStatement="No SVHC above 0.1 wt%" effectiveDate="2026-12-01"/>
+  <CompositionDeclaration>
+    <Product>
+      <ProductName>Automotive MLCC Capacitor 0603 X7R 100nF 50V AEC-Q200</ProductName>
+      <ProductItemNumber>CGA3E2X7R1H104K</ProductItemNumber>
+      <Mass>4.20</Mass>
+      <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+      <Material>
+        <MaterialName>Barium Titanate Dielectric Body</MaterialName>
+        <MaterialClassCode>M-011</MaterialClassCode>
+        <Mass>3.15</Mass>
+        <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+        <Substance>
+          <SubstanceGroup>Ceramic Dielectric</SubstanceGroup>
+          <SubstanceName>Barium Titanate</SubstanceName>
+          <CASNumber>12047-27-7</CASNumber>
+          <Mass>3.087</Mass>
+          <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+          <MassPercent>98.00</MassPercent>
+        </Substance>
+        <Substance>
+          <SubstanceGroup>Ceramic Dopant</SubstanceGroup>
+          <SubstanceName>Magnesium Oxide</SubstanceName>
+          <CASNumber>1309-48-4</CASNumber>
+          <Mass>0.063</Mass>
+          <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+          <MassPercent>2.00</MassPercent>
+        </Substance>
+      </Material>
+      <Material>
+        <MaterialName>Internal Base-Metal Electrodes</MaterialName>
+        <MaterialClassCode>M-004</MaterialClassCode>
+        <Mass>0.45</Mass>
+        <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+        <Substance>
+          <SubstanceGroup>Nickel/Nickel Compounds</SubstanceGroup>
+          <SubstanceName>Nickel</SubstanceName>
+          <CASNumber>7440-02-0</CASNumber>
+          <Mass>0.45</Mass>
+          <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+          <MassPercent>100.00</MassPercent>
+        </Substance>
+      </Material>
+      <Material>
+        <MaterialName>External Cu/Ni/Sn Terminations</MaterialName>
+        <MaterialClassCode>M-003</MaterialClassCode>
+        <Mass>0.60</Mass>
+        <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+        <Substance>
+          <SubstanceGroup>Copper Alloy</SubstanceGroup>
+          <SubstanceName>Copper</SubstanceName>
+          <CASNumber>7440-50-8</CASNumber>
+          <Mass>0.36</Mass>
+          <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+          <MassPercent>60.00</MassPercent>
+        </Substance>
+        <Substance>
+          <SubstanceGroup>Barrier Layer</SubstanceGroup>
+          <SubstanceName>Nickel</SubstanceName>
+          <CASNumber>7440-02-0</CASNumber>
+          <Mass>0.09</Mass>
+          <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+          <MassPercent>15.00</MassPercent>
+        </Substance>
+        <Substance>
+          <SubstanceGroup>Solderable Finish</SubstanceGroup>
+          <SubstanceName>Tin</SubstanceName>
+          <CASNumber>7440-31-5</CASNumber>
+          <Mass>0.15</Mass>
+          <MassUnitOfMeasure>mg</MassUnitOfMeasure>
+          <MassPercent>25.00</MassPercent>
+        </Substance>
+      </Material>
+    </Product>
+  </CompositionDeclaration>
+</IEC62474Declaration>
