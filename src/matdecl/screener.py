@@ -1,7 +1,10 @@
 """Hardware Compliance Screener & Multi-Supplier BOM Rollup Engine.
 
 Evaluates every parsed substance across IPC-1752A/B & IEC 62474 declarations:
-- RoHS 3 (EU 2015/863): Homogeneous material ppm vs 1,000 ppm (100 ppm Cd) + Annex III exemptions.
+- RoHS 3 (EU 2015/863) + 2027 Annex III Exemption Cliff Radar ((EU) 2025/2364, 2025/1802, 2025/2363):
+    * Broad 6(a) EXPIRED 2026-12-11 -> CRITICAL ROHS_EXEMPTION_EXPIRED (invalid citation)
+    * 6(a)-I, 6(a)-II, 6(b)*, 6(c), 7(a), 7(c)-I -> EXPIRING_2027_06_30 cliff
+    * 7(a)-I..VII, 7(c)-II, 7(c)-V, 7(c)-VI -> EXPIRING_2027_12_31
 - ECHA REACH SVHC (Feb 4, 2026 253-entry Candidate List): Article-aggregated >1,000 ppm (0.1 wt%)
   for Article 33 / SCIP, plus homogeneous-material >1,000 ppm CJEU C-106/14 review alerts.
 - EU PFAS & EU POPs: Ultra-strict trace limits (25 ppb PFOA/PFHxS/PFHxA) + fluoropolymer watchlist.
@@ -14,14 +17,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .parser import ParsedDeclarationFile, ParsedProduct, ParsedSubstanceRow
+from .parser import ParsedDeclarationFile, ParsedProduct
 from .substances import (
     PFAS_POPS_BY_CAS,
     REFERENCE_METADATA,
     ROHS3_BY_CAS,
-    ROHS_EXEMPTIONS,
     SVHC_BY_CAS,
     CustomWatchEntry,
+    RohsExemptionInfo,
+    compare_cliff_severity,
+    get_rohs_exemption_info,
     normalize_cas,
 )
 
@@ -61,6 +66,9 @@ class ScreenedSubstanceRow:
     rohs_flag: str
     rohs_group: str
     rohs_threshold_ppm: float | None
+    rohs_cliff_status: str
+    rohs_expiry_date: str
+    rohs_directive: str
     svhc_flag: str
     svhc_name: str
     svhc_added_date: str
@@ -72,6 +80,7 @@ class ScreenedSubstanceRow:
 @dataclass
 class ComplianceAlert:
     severity: str  # CRITICAL | HIGH | WARNING | INFO
+    finding_code: str
     rule_engine: str
     file_name: str
     supplier_name: str
@@ -84,6 +93,9 @@ class ComplianceAlert:
     measured_ppm: float | None
     scope: str
     exemption_code: str
+    exemption_expiry_date: str
+    exemption_cliff_status: str
+    exemption_directive: str
     exemption_note: str
     recommended_action: str
 
@@ -104,6 +116,8 @@ class PartComplianceSummary:
     unique_cas_count: int
     rohs_status: str  # FAIL | EXEMPT | COMPLIANT
     rohs_exemptions: list[str]
+    rohs_cliff_status: str  # EXPIRED | EXPIRING_2027_06_30 | EXPIRING_2027_12_31 | ACTIVE | NONE
+    earliest_exemption_expiry: str
     svhc_status: str  # ART33_ALERT | HOMOG_REVIEW | CLEAR
     max_svhc_article_ppm: float
     svhc_count_over_1000: int
@@ -128,6 +142,10 @@ class ExecutiveRollupSummary:
     rohs_fail_parts: int
     rohs_exempt_parts: int
     rohs_compliant_parts: int
+    rohs_expired_parts: int
+    rohs_cliff_2027_jun_parts: int
+    rohs_cliff_2027_dec_parts: int
+    rohs_cliff_exposed_parts: int
     svhc_art33_alert_parts: int
     svhc_homog_review_parts: int
     pfas_flagged_parts: int
@@ -158,6 +176,42 @@ def _round4(n: float) -> float:
     return round(n, 4)
 
 
+def _evaluate_exemption_list(
+    exemptions: list[str],
+) -> tuple[list[RohsExemptionInfo], bool, bool, str, str, RohsExemptionInfo | None]:
+    if not exemptions:
+        return [], False, False, "NONE", "", None
+
+    infos: list[RohsExemptionInfo] = []
+    expired_count = 0
+    valid_or_unknown_count = 0
+    worst_status = "NONE"
+    earliest_expiry = ""
+
+    for code in exemptions:
+        info = get_rohs_exemption_info(code)
+        if info is not None:
+            infos.append(info)
+            if info.cliff_status == "EXPIRED":
+                expired_count += 1
+            else:
+                valid_or_unknown_count += 1
+            if worst_status == "NONE" or compare_cliff_severity(info.cliff_status, worst_status) < 0:
+                worst_status = info.cliff_status
+            if info.expiry_date and (not earliest_expiry or info.expiry_date < earliest_expiry):
+                earliest_expiry = info.expiry_date
+        else:
+            valid_or_unknown_count += 1
+            if worst_status == "NONE":
+                worst_status = "ACTIVE"
+
+    sorted_infos = sorted(infos, key=lambda x: compare_cliff_severity(x.cliff_status, "ACTIVE"))
+    primary = sorted_infos[0] if sorted_infos else None
+    has_expired = expired_count > 0
+    all_expired = expired_count > 0 and valid_or_unknown_count == 0
+    return sorted_infos, has_expired, all_expired, worst_status, earliest_expiry, primary
+
+
 def _screen_single_product(
     file_obj: ParsedDeclarationFile,
     prod: ParsedProduct,
@@ -173,6 +227,8 @@ def _screen_single_product(
 
     has_rohs_fail = False
     has_rohs_exempt = False
+    part_worst_cliff = "NONE"
+    part_earliest_expiry = ""
     has_svhc_art33 = False
     has_svhc_homog = False
     max_svhc_article_ppm = 0.0
@@ -200,6 +256,22 @@ def _screen_single_product(
                 part_exemptions_seen.add(ex)
                 part_exemptions.append(ex)
 
+        (
+            _infos,
+            has_expired,
+            all_expired,
+            row_worst_cliff,
+            row_earliest_expiry,
+            primary_info,
+        ) = _evaluate_exemption_list(s.exemptions)
+        if row_worst_cliff != "NONE":
+            if part_worst_cliff == "NONE" or compare_cliff_severity(row_worst_cliff, part_worst_cliff) < 0:
+                part_worst_cliff = row_worst_cliff
+        if row_earliest_expiry and (
+            not part_earliest_expiry or row_earliest_expiry < part_earliest_expiry
+        ):
+            part_earliest_expiry = row_earliest_expiry
+
         homog_ppm = s.homogeneous_ppm
         total_cas_mass = article_mass_by_cas.get(cas) if cas else None
         if (
@@ -213,52 +285,149 @@ def _screen_single_product(
         else:
             aggregated_article_ppm = s.article_ppm
 
-        # 1. RoHS 3 (Homogeneous Material: 1,000 ppm; Cadmium: 100 ppm)
+        # 1. RoHS 3 (Homogeneous Material: 1,000 ppm; Cadmium: 100 ppm) + 2027 Cliff Radar
         rohs = ROHS3_BY_CAS.get(cas) if cas else None
         rohs_flag = "NONE"
+        row_cliff_status = row_worst_cliff
+        row_expiry_date = row_earliest_expiry
+        row_directive = primary_info.directive if primary_info else ""
+
         if rohs is not None:
             exceeds = (homog_ppm is not None and homog_ppm > rohs.threshold_ppm) or (
                 homog_ppm is None and s.above_threshold_declared is True
             )
             if exceeds:
                 if s.exemptions:
-                    rohs_flag = "ROHS_EXEMPT"
-                    has_rohs_exempt = True
                     ex_code = ", ".join(s.exemptions)
-                    ex_info = ROHS_EXEMPTIONS.get(s.exemptions[0])
-                    ex_note = (
-                        f"{ex_info.scope} ({ex_info.status})"
-                        if ex_info is not None
-                        else "Supplier-claimed RoHS exemption — verify EU Annex III validity."
-                    )
-                    alerts.append(
-                        ComplianceAlert(
-                            severity="WARNING",
-                            rule_engine="RoHS 3",
-                            file_name=file_obj.file_name,
-                            supplier_name=file_obj.metadata.supplier_name,
-                            part_number=prod.part_number,
-                            part_name=prod.part_name,
-                            material_name=s.material_name,
-                            substance_name=s.substance_name or rohs.name,
-                            cas_number=cas,
-                            threshold_ppm=rohs.threshold_ppm,
-                            measured_ppm=_round2(homog_ppm) if homog_ppm is not None else None,
-                            scope="Homogeneous Material",
-                            exemption_code=ex_code,
-                            exemption_note=ex_note,
-                            recommended_action=(
-                                f"Verify EU RoHS Annex III exemption {ex_code} expiry/renewal date "
-                                "and retain declaration in Technical File."
-                            ),
+                    if all_expired:
+                        rohs_flag = "ROHS_EXEMPTION_EXPIRED"
+                        has_rohs_fail = True
+                        exp_date = (
+                            primary_info.expiry_date
+                            if primary_info and primary_info.expiry_date
+                            else "2026-12-11"
                         )
-                    )
+                        directive = primary_info.directive if primary_info else "(EU) 2025/2364"
+                        ex_note = (
+                            f"ROHS_EXEMPTION_EXPIRED — {primary_info.code} expired {exp_date} "
+                            f"under {directive}: {primary_info.status}"
+                            if primary_info is not None
+                            else f"ROHS_EXEMPTION_EXPIRED — Declared exemption {ex_code} is expired under EU RoHS Annex III."
+                        )
+                        action = (
+                            primary_info.replacement_hint
+                            if primary_info and primary_info.replacement_hint
+                            else "BLOCK EU DoC acceptance until supplier re-declares valid sub-entry (e.g., 6(a)-I / 6(a)-II) or Pb-free alternate."
+                        )
+                        alerts.append(
+                            ComplianceAlert(
+                                severity="CRITICAL",
+                                finding_code="ROHS_EXEMPTION_EXPIRED",
+                                rule_engine="RoHS 3",
+                                file_name=file_obj.file_name,
+                                supplier_name=file_obj.metadata.supplier_name,
+                                part_number=prod.part_number,
+                                part_name=prod.part_name,
+                                material_name=s.material_name,
+                                substance_name=s.substance_name or rohs.name,
+                                cas_number=cas,
+                                threshold_ppm=rohs.threshold_ppm,
+                                measured_ppm=_round2(homog_ppm) if homog_ppm is not None else None,
+                                scope="Homogeneous Material",
+                                exemption_code=ex_code,
+                                exemption_expiry_date=exp_date,
+                                exemption_cliff_status="EXPIRED",
+                                exemption_directive=directive,
+                                exemption_note=ex_note,
+                                recommended_action=action,
+                            )
+                        )
+                    else:
+                        rohs_flag = "ROHS_EXEMPT"
+                        has_rohs_exempt = True
+                        cliff = "ACTIVE" if row_worst_cliff == "NONE" else row_worst_cliff
+                        if has_expired:
+                            finding_code = "ROHS_EXEMPTION_EXPIRED"
+                            severity = "HIGH"
+                        elif cliff == "EXPIRING_2027_06_30":
+                            finding_code = "ROHS_CLIFF_2027_06_30"
+                            severity = "WARNING"
+                        elif cliff == "EXPIRING_2027_12_31":
+                            finding_code = "ROHS_CLIFF_2027_12_31"
+                            severity = "WARNING"
+                        else:
+                            finding_code = "ROHS_EXEMPT"
+                            severity = "WARNING"
+
+                        exp_display = (
+                            primary_info.expiry_date
+                            if primary_info and primary_info.expiry_date
+                            else ""
+                        )
+                        dir_display = (
+                            primary_info.directive if primary_info else "2011/65/EU Annex III"
+                        )
+                        ex_note = (
+                            f"{primary_info.scope} ({primary_info.status})"
+                            if primary_info is not None
+                            else "Supplier-claimed RoHS exemption — verify EU Annex III validity."
+                        )
+                        if has_expired:
+                            action = (
+                                f"Remove expired legacy exemption ({primary_info.code if primary_info else ex_code}) "
+                                "and retain only valid sub-entry in supplier FMD."
+                            )
+                        elif cliff == "EXPIRING_2027_06_30":
+                            hint = (
+                                primary_info.replacement_hint
+                                if primary_info and primary_info.replacement_hint
+                                else f"Verify Art. 5(5) renewal or qualify Pb-free replacement before {exp_display}."
+                            )
+                            action = f"2027-06-30 CLIFF ({dir_display}): {hint}"
+                        elif cliff == "EXPIRING_2027_12_31":
+                            action = (
+                                f"Track 2027-12-31 expiry ({dir_display}) in EN IEC 63000 "
+                                "Technical File and schedule Q3 2027 renewal audit."
+                            )
+                        else:
+                            action = (
+                                f"Verify EU RoHS Annex III exemption {ex_code} renewal status "
+                                "and retain declaration in Technical File."
+                            )
+
+                        alerts.append(
+                            ComplianceAlert(
+                                severity=severity,
+                                finding_code=finding_code,
+                                rule_engine="RoHS 3",
+                                file_name=file_obj.file_name,
+                                supplier_name=file_obj.metadata.supplier_name,
+                                part_number=prod.part_number,
+                                part_name=prod.part_name,
+                                material_name=s.material_name,
+                                substance_name=s.substance_name or rohs.name,
+                                cas_number=cas,
+                                threshold_ppm=rohs.threshold_ppm,
+                                measured_ppm=_round2(homog_ppm) if homog_ppm is not None else None,
+                                scope="Homogeneous Material",
+                                exemption_code=ex_code,
+                                exemption_expiry_date=exp_display,
+                                exemption_cliff_status=cliff,
+                                exemption_directive=dir_display,
+                                exemption_note=ex_note,
+                                recommended_action=action,
+                            )
+                        )
                 else:
                     rohs_flag = "ROHS_FAIL"
                     has_rohs_fail = True
+                    row_cliff_status = "NONE"
+                    row_expiry_date = ""
+                    row_directive = ""
                     alerts.append(
                         ComplianceAlert(
                             severity="CRITICAL",
+                            finding_code="ROHS_FAIL",
                             rule_engine="RoHS 3",
                             file_name=file_obj.file_name,
                             supplier_name=file_obj.metadata.supplier_name,
@@ -271,6 +440,9 @@ def _screen_single_product(
                             measured_ppm=_round2(homog_ppm) if homog_ppm is not None else None,
                             scope="Homogeneous Material",
                             exemption_code="NONE",
+                            exemption_expiry_date="",
+                            exemption_cliff_status="",
+                            exemption_directive="",
                             exemption_note=(
                                 f"Exceeds {rohs.group} limit ({rohs.threshold_ppm:,.0f} ppm) "
                                 "with NO Annex III exemption declared."
@@ -305,6 +477,7 @@ def _screen_single_product(
                     alerts.append(
                         ComplianceAlert(
                             severity="HIGH",
+                            finding_code="SVHC_ART33_ALERT",
                             rule_engine="REACH SVHC (Art. 33)",
                             file_name=file_obj.file_name,
                             supplier_name=file_obj.metadata.supplier_name,
@@ -322,6 +495,9 @@ def _screen_single_product(
                             scope="Article / Product",
                             exemption_code=", ".join(s.exemptions)
                             or "N/A (REACH has no RoHS exemption)",
+                            exemption_expiry_date="",
+                            exemption_cliff_status="",
+                            exemption_directive="",
                             exemption_note=(
                                 f"Added {svhc.added_date} — {svhc.reason}. "
                                 "Note: RoHS exemptions do NOT exempt REACH Art. 33 / SCIP reporting!"
@@ -343,6 +519,7 @@ def _screen_single_product(
                 alerts.append(
                     ComplianceAlert(
                         severity="WARNING",
+                        finding_code="SVHC_HOMOG_REVIEW",
                         rule_engine="REACH SVHC (Homog. Review)",
                         file_name=file_obj.file_name,
                         supplier_name=file_obj.metadata.supplier_name,
@@ -355,6 +532,9 @@ def _screen_single_product(
                         measured_ppm=_round2(homog_ppm) if homog_ppm is not None else None,
                         scope="Homogeneous Material",
                         exemption_code=", ".join(s.exemptions) or "—",
+                        exemption_expiry_date="",
+                        exemption_cliff_status="",
+                        exemption_directive="",
                         exemption_note=(
                             f"Exceeds 1,000 ppm in material '{s.material_name}', though diluted to "
                             f"{art_display} ppm across whole component. Check CJEU C-106/14 sub-article boundary!"
@@ -387,6 +567,7 @@ def _screen_single_product(
                     alerts.append(
                         ComplianceAlert(
                             severity="WARNING",
+                            finding_code="PFAS_FLUOROPOLYMER",
                             rule_engine="EU PFAS / POPs",
                             file_name=file_obj.file_name,
                             supplier_name=file_obj.metadata.supplier_name,
@@ -399,6 +580,9 @@ def _screen_single_product(
                             measured_ppm=_round2(check_ppm) if check_ppm is not None else None,
                             scope="Homogeneous Material",
                             exemption_code="Watchlist",
+                            exemption_expiry_date="",
+                            exemption_cliff_status="",
+                            exemption_directive="",
                             exemption_note=f"{pfas.regulation}: {pfas.note}",
                             recommended_action=(
                                 "Log fluoropolymer mass for US EPA TSCA 8(a)(7) PFAS reporting & "
@@ -412,6 +596,7 @@ def _screen_single_product(
                     alerts.append(
                         ComplianceAlert(
                             severity="CRITICAL",
+                            finding_code="PFAS_POPS_EXCEED",
                             rule_engine="EU PFAS / POPs",
                             file_name=file_obj.file_name,
                             supplier_name=file_obj.metadata.supplier_name,
@@ -424,6 +609,9 @@ def _screen_single_product(
                             measured_ppm=_round2(check_ppm) if check_ppm is not None else None,
                             scope="Homogeneous Material",
                             exemption_code="Restricted",
+                            exemption_expiry_date="",
+                            exemption_cliff_status="",
+                            exemption_directive="",
                             exemption_note=f"{pfas.regulation}: {pfas.note}",
                             recommended_action=(
                                 "Immediate supplier inquiry — exceeds EU POPs / REACH Annex XVII "
@@ -446,6 +634,7 @@ def _screen_single_product(
                 alerts.append(
                     ComplianceAlert(
                         severity="HIGH",
+                        finding_code="CUSTOM_RSL",
                         rule_engine="Custom RSL",
                         file_name=file_obj.file_name,
                         supplier_name=file_obj.metadata.supplier_name,
@@ -458,6 +647,9 @@ def _screen_single_product(
                         measured_ppm=_round2(check_ppm) if check_ppm is not None else None,
                         scope="Homogeneous Material",
                         exemption_code=", ".join(s.exemptions) or "—",
+                        exemption_expiry_date="",
+                        exemption_cliff_status="",
+                        exemption_directive="",
                         exemption_note=custom.notes
                         or f"Matched custom uploaded watchlist '{custom.list_name}'.",
                         recommended_action=(
@@ -494,6 +686,9 @@ def _screen_single_product(
                 rohs_flag=rohs_flag,
                 rohs_group=rohs.group if rohs else "",
                 rohs_threshold_ppm=rohs.threshold_ppm if rohs else None,
+                rohs_cliff_status=row_cliff_status,
+                rohs_expiry_date=row_expiry_date,
+                rohs_directive=row_directive,
                 svhc_flag=svhc_flag,
                 svhc_name=svhc.name if svhc else "",
                 svhc_added_date=svhc.added_date if svhc else "",
@@ -525,6 +720,7 @@ def _screen_single_product(
         alerts.append(
             ComplianceAlert(
                 severity="HIGH",
+                finding_code="CLAIM_MISMATCH",
                 rule_engine="Claim Mismatch",
                 file_name=file_obj.file_name,
                 supplier_name=file_obj.metadata.supplier_name,
@@ -537,9 +733,13 @@ def _screen_single_product(
                 measured_ppm=None,
                 scope="Declaration",
                 exemption_code=", ".join(part_exemptions) or "NONE",
+                exemption_expiry_date=part_earliest_expiry,
+                exemption_cliff_status="" if part_worst_cliff == "NONE" else part_worst_cliff,
+                exemption_directive="",
                 exemption_note=(
                     f"Supplier declared '{file_obj.metadata.rohs_claim}', but measured FMD "
-                    f"chemistry evaluated as RoHS {rohs_status}."
+                    f"chemistry evaluated as RoHS {rohs_status}"
+                    f"{' (expired Annex III exemption)' if part_worst_cliff == 'EXPIRED' else ''}."
                 ),
                 recommended_action=(
                     "Audit discrepancy with supplier compliance contact before accepting certificate."
@@ -549,6 +749,7 @@ def _screen_single_product(
 
     if (
         rohs_status == "FAIL"
+        or part_worst_cliff == "EXPIRED"
         or pfas_status == "RESTRICTED_FAIL"
         or svhc_status == "ART33_ALERT"
         or claim_mismatch
@@ -585,6 +786,8 @@ def _screen_single_product(
         unique_cas_count=len(part_unique_cas),
         rohs_status=rohs_status,
         rohs_exemptions=part_exemptions,
+        rohs_cliff_status=part_worst_cliff,
+        earliest_exemption_expiry=part_earliest_expiry,
         svhc_status=svhc_status,
         max_svhc_article_ppm=_round2(max_svhc_article_ppm),
         svhc_count_over_1000=svhc_count_over_1000,
@@ -604,7 +807,7 @@ def screen_bom_declarations(
     custom_watchlist: list[CustomWatchEntry] | None = None,
     bom_quantities: dict[str, int] | None = None,
 ) -> BomRollupResult:
-    """Screen a batch of parsed material declarations against RoHS 3, SVHC, PFAS/POPs, and RSL."""
+    """Screen a batch of parsed material declarations against RoHS 3, 2027 Cliff, SVHC, PFAS/POPs, and RSL."""
     custom_map: dict[str, CustomWatchEntry] = {}
     for entry in custom_watchlist or []:
         cas = normalize_cas(entry.cas)
@@ -653,6 +856,17 @@ def screen_bom_declarations(
         key=lambda a: (_SEVERITY_ORDER.get(a.severity, 99), a.part_number, a.cas_number)
     )
 
+    rohs_expired_parts = sum(1 for p in all_parts if p.rohs_cliff_status == "EXPIRED")
+    rohs_cliff_2027_jun_parts = sum(
+        1 for p in all_parts if p.rohs_cliff_status == "EXPIRING_2027_06_30"
+    )
+    rohs_cliff_2027_dec_parts = sum(
+        1 for p in all_parts if p.rohs_cliff_status == "EXPIRING_2027_12_31"
+    )
+    rohs_cliff_exposed_parts = (
+        rohs_expired_parts + rohs_cliff_2027_jun_parts + rohs_cliff_2027_dec_parts
+    )
+
     executive = ExecutiveRollupSummary(
         generated_at_iso=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         total_files=len(files),
@@ -665,6 +879,10 @@ def screen_bom_declarations(
         rohs_fail_parts=sum(1 for p in all_parts if p.rohs_status == "FAIL"),
         rohs_exempt_parts=sum(1 for p in all_parts if p.rohs_status == "EXEMPT"),
         rohs_compliant_parts=sum(1 for p in all_parts if p.rohs_status == "COMPLIANT"),
+        rohs_expired_parts=rohs_expired_parts,
+        rohs_cliff_2027_jun_parts=rohs_cliff_2027_jun_parts,
+        rohs_cliff_2027_dec_parts=rohs_cliff_2027_dec_parts,
+        rohs_cliff_exposed_parts=rohs_cliff_exposed_parts,
         svhc_art33_alert_parts=sum(1 for p in all_parts if p.svhc_status == "ART33_ALERT"),
         svhc_homog_review_parts=sum(1 for p in all_parts if p.svhc_status == "HOMOG_REVIEW"),
         pfas_flagged_parts=sum(1 for p in all_parts if p.pfas_status != "CLEAR"),

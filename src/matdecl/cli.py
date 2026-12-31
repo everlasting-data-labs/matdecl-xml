@@ -28,10 +28,13 @@ from .substances import (
     PFAS_POPS_BY_CAS,
     REFERENCE_METADATA,
     ROHS3_BY_CAS,
+    ROHS_EXEMPTIONS,
     SVHC_BY_CAS,
     CustomWatchEntry,
+    get_rohs_exemption_info,
     is_valid_cas_number,
     normalize_cas,
+    normalize_exemption_code,
     parse_custom_watchlist_csv,
 )
 from .xml_safe import UnsafeXmlError, XmlParseError
@@ -90,10 +93,16 @@ def _should_fail(rollup: BomRollupResult, fail_on: str) -> bool:
     if fail_on == "none":
         return False
     if fail_on == "rohs-only":
-        return rollup.executive.rohs_fail_parts > 0
+        return rollup.executive.rohs_fail_parts > 0 or rollup.executive.rohs_expired_parts > 0
+    if fail_on == "cliff-2027":
+        return (
+            rollup.executive.rohs_fail_parts > 0
+            or rollup.executive.rohs_cliff_exposed_parts > 0
+            or any(p.overall_verdict == "ACTION_REQUIRED" for p in rollup.parts)
+        )
     if fail_on == "strict":
         return any(p.overall_verdict != "COMPLIANT" for p in rollup.parts)
-    # Default: "action-required" (RoHS FAIL, SVHC Art. 33 >0.1%, PFAS/POPs FAIL, Custom RSL, Claim Mismatch)
+    # Default: "action-required" (RoHS FAIL / EXPIRED 6(a), SVHC Art. 33 >0.1%, PFAS/POPs FAIL, Custom RSL, Claim Mismatch)
     return any(p.overall_verdict == "ACTION_REQUIRED" for p in rollup.parts)
 
 
@@ -283,13 +292,75 @@ def _cmd_check_cas(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_check_exemption(args: argparse.Namespace) -> int:
+    results = []
+    has_expired = False
+    for raw in args.codes:
+        norm = normalize_exemption_code(raw)
+        info = get_rohs_exemption_info(norm)
+        if info is not None:
+            if info.cliff_status == "EXPIRED":
+                has_expired = True
+            results.append(
+                {
+                    "input": raw,
+                    "code": info.code,
+                    "known": True,
+                    "cliff_status": info.cliff_status,
+                    "expiry_date": info.expiry_date,
+                    "directive": info.directive,
+                    "scope": info.scope,
+                    "status": info.status,
+                    "replacement_hint": info.replacement_hint,
+                }
+            )
+        else:
+            results.append(
+                {
+                    "input": raw,
+                    "code": norm,
+                    "known": False,
+                    "cliff_status": "UNKNOWN",
+                    "expiry_date": None,
+                    "directive": "",
+                    "scope": "",
+                    "status": "Not in embedded Annex III reference table — verify against Official Journal.",
+                    "replacement_hint": "",
+                }
+            )
+
+    if args.format == "json":
+        sys.stdout.write(json.dumps(results, indent=2) + "\n")
+    else:
+        for item in results:
+            if item["known"]:
+                exp = item["expiry_date"] or "Active"
+                sys.stdout.write(
+                    f"{item['code']} [{item['cliff_status']} | expiry={exp} | {item['directive']}] -> {item['status']}\n"
+                )
+            else:
+                sys.stdout.write(f"{item['code']} [UNKNOWN] -> {item['status']}\n")
+    return 1 if (args.fail_expired and has_expired) else 0
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
+    cliff_counts = {
+        "expired": sum(1 for e in ROHS_EXEMPTIONS.values() if e.cliff_status == "EXPIRED"),
+        "expiring_2027_06_30": sum(
+            1 for e in ROHS_EXEMPTIONS.values() if e.cliff_status == "EXPIRING_2027_06_30"
+        ),
+        "expiring_2027_12_31": sum(
+            1 for e in ROHS_EXEMPTIONS.values() if e.cliff_status == "EXPIRING_2027_12_31"
+        ),
+        "active": sum(1 for e in ROHS_EXEMPTIONS.values() if e.cliff_status == "ACTIVE"),
+    }
     payload = {
         "package": "matdecl-xml",
         "version": __version__,
         "license": "MIT",
         "references": REFERENCE_METADATA,
         "database_stats": DATABASE_STATS,
+        "rohs_cliff_radar": cliff_counts,
         "web_xlsx_rollup": WEB_URL,
     }
     if args.format == "json":
@@ -300,11 +371,15 @@ def _cmd_info(args: argparse.Namespace) -> int:
             f"  RoHS 3 Reference : {REFERENCE_METADATA['rohs_version']} "
             f"({DATABASE_STATS['rohs_cas_count']} CAS across {DATABASE_STATS['rohs_group_count']} groups, "
             f"{DATABASE_STATS['exemption_count']} Annex III exemptions)\n"
+            f"  2027 Cliff Radar : {cliff_counts['expired']} EXPIRED (6(a) Dec 2026) | "
+            f"{cliff_counts['expiring_2027_06_30']} Jun 30, 2027 | "
+            f"{cliff_counts['expiring_2027_12_31']} Dec 31, 2027 | "
+            f"{cliff_counts['active']} Active\n"
             f"  REACH SVHC Index : {REFERENCE_METADATA['svhc_version']} "
             f"({DATABASE_STATS['svhc_cas_count']} electronics CAS indexed)\n"
             f"  EU PFAS / POPs   : {REFERENCE_METADATA['pfas_version']} "
             f"({DATABASE_STATS['pfas_pops_cas_count']} CAS)\n"
-            f"  Web .xlsx Rollup : {WEB_URL} (100% browser-local batch Excel BOM rollup)\n"
+            f"  Web .xlsx Rollup : {WEB_URL} (100% browser-local batch Excel BOM rollup & EN IEC 63000 CoC)\n"
         )
     return 0
 
@@ -353,12 +428,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_scan.add_argument(
         "--fail-on",
-        choices=("action-required", "rohs-only", "strict", "none"),
+        choices=("action-required", "rohs-only", "cliff-2027", "strict", "none"),
         default="action-required",
         help=(
             "CI failure policy controlling exit code 1 "
-            "(default: action-required — fails on RoHS FAIL, SVHC Art.33 >0.1%%, "
-            "PFAS/POPs restricted fail, Custom RSL, or Claim Mismatch)"
+            "(default: action-required — fails on RoHS FAIL / EXPIRED 6(a), SVHC Art.33 >0.1%%, "
+            "PFAS/POPs restricted fail, Custom RSL, or Claim Mismatch; cliff-2027 also fails on 2027-expiring exemptions)"
         ),
     )
     p_scan.add_argument(
@@ -407,9 +482,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_demo.add_argument(
         "--fail-on",
-        choices=("none", "action-required", "rohs-only", "strict"),
+        choices=("none", "action-required", "rohs-only", "cliff-2027", "strict"),
         default="none",
-        help="Exit-code policy for demo run (default: none so demo exits 0; set action-required to test CI exit 1)",
+        help="Exit-code policy for demo run (default: none so demo exits 0; set action-required or cliff-2027 to test CI exit 1)",
     )
     p_demo.add_argument(
         "--include-substances",
@@ -438,6 +513,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format (default: table)",
     )
     p_cas.set_defaults(func=_cmd_check_cas)
+
+    # `matdecl check-exemption`
+    p_ex = subparsers.add_parser(
+        "check-exemption",
+        help="Inspect EU RoHS Annex III exemption expiry dates & 2027 cliff status ((EU) 2025/2364, 2025/1802, 2025/2363)",
+    )
+    p_ex.add_argument("codes", nargs="+", help="One or more RoHS Annex III codes (e.g., 6(a) 6(c) 7(c)-I 7(c)-V)")
+    p_ex.add_argument(
+        "-f",
+        "--format",
+        choices=("table", "json"),
+        default="table",
+        help="Output format (default: table)",
+    )
+    p_ex.add_argument(
+        "--fail-expired",
+        action="store_true",
+        help="Exit with code 1 if any queried exemption is EXPIRED (e.g., broad 6(a))",
+    )
+    p_ex.set_defaults(func=_cmd_check_exemption)
 
     # `matdecl info`
     p_info = subparsers.add_parser(

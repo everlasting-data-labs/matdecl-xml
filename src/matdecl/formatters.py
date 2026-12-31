@@ -44,6 +44,8 @@ def export_part_matrix_csv(rollup: BomRollupResult) -> str:
         "Substances",
         "RoHS 3 Status",
         "RoHS Exemptions",
+        "2027 RoHS Cliff Status",
+        "Earliest Exemption Expiry",
         "REACH SVHC Status",
         "Max SVHC Article (ppm)",
         "EU PFAS / POPs",
@@ -65,6 +67,8 @@ def export_part_matrix_csv(rollup: BomRollupResult) -> str:
             p.substance_count,
             p.rohs_status,
             "; ".join(p.rohs_exemptions),
+            p.rohs_cliff_status,
+            p.earliest_exemption_expiry,
             p.svhc_status,
             p.max_svhc_article_ppm,
             p.pfas_status,
@@ -98,6 +102,8 @@ def export_all_substances_csv(rollup: BomRollupResult) -> str:
         "Article wt%",
         "Exemptions",
         "RoHS 3 Flag",
+        "2027 RoHS Cliff Status",
+        "RoHS Expiry Date",
         "REACH SVHC Flag",
         "EU PFAS / POPs Flag",
         "Custom RSL Flag",
@@ -121,6 +127,8 @@ def export_all_substances_csv(rollup: BomRollupResult) -> str:
             round(s.article_wt_pct, 4) if s.article_wt_pct is not None else "",
             "; ".join(s.exemptions),
             s.rohs_flag,
+            s.rohs_cliff_status,
+            s.rohs_expiry_date,
             s.svhc_flag,
             s.pfas_flag,
             s.custom_flag,
@@ -131,9 +139,10 @@ def export_all_substances_csv(rollup: BomRollupResult) -> str:
 
 
 def export_alerts_csv(rollup: BomRollupResult) -> str:
-    """Export flagged RoHS / SVHC / PFAS / Custom RSL alerts as formula-safe RFC 4180 CSV."""
+    """Export flagged RoHS / 2027 Cliff / SVHC / PFAS / Custom RSL alerts as formula-safe RFC 4180 CSV."""
     headers = [
         "Severity",
+        "Finding Code",
         "Rule Engine",
         "File Name",
         "Supplier",
@@ -145,12 +154,16 @@ def export_alerts_csv(rollup: BomRollupResult) -> str:
         "Threshold (ppm)",
         "Measured (ppm)",
         "Exemption Code",
+        "RoHS Expiry Date",
+        "2027 RoHS Cliff Status",
+        "Directive",
         "Details",
         "Recommended Action",
     ]
     rows = [
         [
             a.severity,
+            a.finding_code,
             a.rule_engine,
             a.file_name,
             a.supplier_name,
@@ -162,6 +175,9 @@ def export_alerts_csv(rollup: BomRollupResult) -> str:
             a.threshold_ppm,
             a.measured_ppm,
             a.exemption_code,
+            a.exemption_expiry_date,
+            a.exemption_cliff_status,
+            a.exemption_directive,
             a.exemption_note,
             a.recommended_action,
         ]
@@ -181,7 +197,7 @@ def _fmt_limit_ppm(val: float | None) -> str:
 def export_audit_json(rollup: BomRollupResult, *, include_substances: bool = False) -> str:
     """Export machine-readable compliance audit report as formatted JSON."""
     payload: dict[str, Any] = {
-        "schema": "matdecl-audit-v1",
+        "schema": "matdecl-audit-v1.2",
         "generator": "matdecl-xml (Everlasting Data Labs — https://bomxml.cuhuuhoang.com)",
         "privacy_guarantee": "100% local offline execution — zero XML bytes uploaded",
         "executive": asdict(rollup.executive),
@@ -240,6 +256,12 @@ def format_summary_table(rollup: BomRollupResult, *, quiet: bool = False) -> str
             f"{ex.svhc_homog_review_parts} homog. review | "
             f"PFAS/POPs: {ex.pfas_flagged_parts} flagged"
         )
+        lines.append(
+            f"2027 RoHS Cliff Radar ((EU) 2025/2364, 1802, 2363): "
+            f"{ex.rohs_expired_parts} EXPIRED (6(a) Dec 2026) | "
+            f"{ex.rohs_cliff_2027_jun_parts} Jun 30, 2027 cliff | "
+            f"{ex.rohs_cliff_2027_dec_parts} Dec 31, 2027 sub-entries"
+        )
         lines.append("")
 
     part_headers = [
@@ -247,6 +269,7 @@ def format_summary_table(rollup: BomRollupResult, *, quiet: bool = False) -> str
         "Standard",
         "RoHS 3",
         "Exemptions",
+        "2027 Cliff",
         "REACH SVHC",
         "PFAS / POPs",
         "Verdict",
@@ -257,6 +280,9 @@ def format_summary_table(rollup: BomRollupResult, *, quiet: bool = False) -> str
             p.standard,
             p.rohs_status,
             ", ".join(p.rohs_exemptions) or "—",
+            f"{p.rohs_cliff_status} ({p.earliest_exemption_expiry})"
+            if p.earliest_exemption_expiry
+            else p.rohs_cliff_status,
             p.svhc_status,
             p.pfas_status,
             p.overall_verdict,
@@ -273,24 +299,24 @@ def format_summary_table(rollup: BomRollupResult, *, quiet: bool = False) -> str
         )
         alert_headers = [
             "Severity",
-            "Engine",
+            "Finding",
             "Part",
             "CAS",
             "Substance",
             "Measured",
-            "Limit",
             "Exemption",
+            "Cliff / Expiry",
         ]
         alert_rows = [
             [
                 a.severity,
-                a.rule_engine,
+                a.finding_code,
                 a.part_number,
                 a.cas_number,
                 a.substance_name,
                 f"{a.measured_ppm:,.2f} ppm" if a.measured_ppm is not None else "—",
-                _fmt_limit_ppm(a.threshold_ppm),
                 a.exemption_code,
+                f"{a.exemption_cliff_status} {a.exemption_expiry_date}".strip() or "—",
             ]
             for a in rollup.alerts
         ]

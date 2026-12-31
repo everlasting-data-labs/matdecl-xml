@@ -25,6 +25,7 @@ from matdecl import (
     export_all_substances_csv,
     export_audit_json,
     export_part_matrix_csv,
+    get_rohs_exemption_info,
     is_valid_cas_number,
     normalize_cas,
     normalize_exemption_code,
@@ -82,6 +83,56 @@ IPC1752A_CLASS_C_XML = """<?xml version="1.0" encoding="UTF-8"?>
         </Substance>
       </SubstanceCategory>
     </SubstanceCategoryList>
+  </Product>
+</MainDeclaration>
+"""
+
+EXPIRED_6A_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<MainDeclaration xmlns="http://www.ipc.org/3001" version="1.1">
+  <BusinessInfo mode="Distribute">
+    <Response date="2026-08-15">
+      <SupplyCompany name="Helios Precision Fasteners Co."/>
+    </Response>
+    <DeclarationInfo rohsStatement="Compliant with Exemption 6(a)" effectiveDate="2026-08-15"/>
+  </BusinessInfo>
+  <Product unitType="Each">
+    <ProductID itemNumber="STDF-M3X10-STL" itemName="Machined Steel Standoff">
+      <Amount UOM="mg" value="1200.0"/>
+    </ProductID>
+    <HomogeneousMaterialList>
+      <HomogeneousMaterial name="12L14 Steel Body">
+        <Amount UOM="mg" value="1200.0"/>
+        <SubstanceCategoryList>
+          <SubstanceCategory name="Lead/Lead Compounds">
+            <SubstanceCatExemptionList><Exemption identity="6(a)"/></SubstanceCatExemptionList>
+            <Substance name="Lead">
+              <SubstanceID authority="CAS" identity="7439-92-1"/>
+              <Amount UOM="mg" value="3.6"/>
+            </Substance>
+          </SubstanceCategory>
+        </SubstanceCategoryList>
+      </HomogeneousMaterial>
+    </HomogeneousMaterialList>
+  </Product>
+</MainDeclaration>
+"""
+
+SUBENTRY_7CV_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<MainDeclaration xmlns="http://www.ipc.org/3001" version="1.1">
+  <BusinessInfo mode="Distribute">
+    <Response date="2026-12-20"><SupplyCompany name="GlassDiode AG"/></Response>
+  </BusinessInfo>
+  <Product>
+    <ProductID itemNumber="HV-DIODE-7CV" itemName="HV Glass Bead Diode"><Amount UOM="mg" value="50"/></ProductID>
+    <HomogeneousMaterialList>
+      <HomogeneousMaterial name="Glass Bead"><Amount UOM="mg" value="10"/>
+        <Substance name="Lead Monoxide">
+          <SubstanceID authority="CAS" identity="1317-36-8"/>
+          <Amount UOM="mg" value="0.5"/>
+          <Exemption identity="7(c)-V"/>
+        </Substance>
+      </HomogeneousMaterial>
+    </HomogeneousMaterialList>
   </Product>
 </MainDeclaration>
 """
@@ -153,13 +204,44 @@ class TestUnitsCasAndDb(unittest.TestCase):
     def test_embedded_database_alignment(self) -> None:
         self.assertEqual(DATABASE_STATS["rohs_cas_count"], 48)
         self.assertEqual(DATABASE_STATS["rohs_group_count"], 10)
-        self.assertEqual(DATABASE_STATS["exemption_count"], 16)
+        self.assertEqual(DATABASE_STATS["exemption_count"], 27)
         self.assertEqual(DATABASE_STATS["pfas_pops_cas_count"], 34)
         self.assertEqual(DATABASE_STATS["svhc_official_candidate_entries"], 253)
         self.assertIn("110-54-3", SVHC_BY_CAS)  # Feb 4, 2026 n-Hexane
         self.assertIn("1478-61-1", SVHC_BY_CAS)  # Feb 4, 2026 Bisphenol AF
         self.assertIn("84852-53-9", SVHC_BY_CAS)  # Nov 2025 DBDPE
         self.assertNotIn("107-64-2", SVHC_BY_CAS)  # Placeholder excluded
+
+        ex6a = get_rohs_exemption_info("6(a)")
+        self.assertIsNotNone(ex6a)
+        assert ex6a is not None
+        self.assertEqual(ex6a.cliff_status, "EXPIRED")
+        self.assertEqual(ex6a.expiry_date, "2026-12-11")
+        self.assertEqual(ex6a.directive, "(EU) 2025/2364")
+
+        for code in ("6(a)-I", "6(a)-II", "6(c)", "7(a)", "7(c)-I"):
+            info = get_rohs_exemption_info(code)
+            self.assertIsNotNone(info, code)
+            assert info is not None
+            self.assertEqual(info.cliff_status, "EXPIRING_2027_06_30", code)
+            self.assertEqual(info.expiry_date, "2027-06-30", code)
+
+        for code in (
+            "7(a)-I",
+            "7(a)-II",
+            "7(a)-III",
+            "7(a)-IV",
+            "7(a)-V",
+            "7(a)-VI",
+            "7(a)-VII",
+            "7(c)-V",
+            "7(c)-VI",
+        ):
+            info = get_rohs_exemption_info(code)
+            self.assertIsNotNone(info, code)
+            assert info is not None
+            self.assertEqual(info.cliff_status, "EXPIRING_2027_12_31", code)
+            self.assertEqual(info.expiry_date, "2027-12-31", code)
 
 
 class TestXmlSecurity(unittest.TestCase):
@@ -301,6 +383,38 @@ class TestBundledFixturesAndScreener(unittest.TestCase):
         custom_alerts = [a for a in rollup.alerts if a.rule_engine == "Custom RSL"]
         self.assertGreaterEqual(len(custom_alerts), 2)
 
+    def test_rohs_2027_cliff_expired_6a_and_subentry_7cv(self) -> None:
+        p6a = parse_material_declaration_xml(EXPIRED_6A_XML, "expired_6a.xml")
+        p7cv = parse_material_declaration_xml(SUBENTRY_7CV_XML, "subentry_7cv.xml")
+        f1 = parse_material_declaration_file(FIXTURES_DIR / "HVRC-2512-1M0F_IPC1752A_ClassD.xml")
+
+        rollup = screen_bom_declarations([f1, p6a, p7cv])
+        part6a = next(p for p in rollup.parts if p.part_number == "STDF-M3X10-STL")
+        self.assertEqual(part6a.rohs_status, "FAIL")
+        self.assertEqual(part6a.rohs_cliff_status, "EXPIRED")
+        self.assertEqual(part6a.earliest_exemption_expiry, "2026-12-11")
+        self.assertEqual(part6a.overall_verdict, "ACTION_REQUIRED")
+
+        expired_alert = next(
+            a for a in rollup.alerts if a.finding_code == "ROHS_EXEMPTION_EXPIRED"
+        )
+        self.assertEqual(expired_alert.severity, "CRITICAL")
+        self.assertEqual(expired_alert.exemption_expiry_date, "2026-12-11")
+        self.assertEqual(expired_alert.exemption_directive, "(EU) 2025/2364")
+
+        part7cv = next(p for p in rollup.parts if p.part_number == "HV-DIODE-7CV")
+        self.assertEqual(part7cv.rohs_status, "EXEMPT")
+        self.assertEqual(part7cv.rohs_cliff_status, "EXPIRING_2027_12_31")
+        self.assertEqual(part7cv.earliest_exemption_expiry, "2027-12-31")
+
+        self.assertEqual(rollup.executive.rohs_expired_parts, 1)
+        self.assertEqual(rollup.executive.rohs_cliff_2027_jun_parts, 1)
+        self.assertEqual(rollup.executive.rohs_cliff_2027_dec_parts, 1)
+        self.assertEqual(rollup.executive.rohs_cliff_exposed_parts, 3)
+
+        self.assertIn("ROHS_EXEMPTION_EXPIRED", export_alerts_csv(rollup))
+        self.assertIn("2026-12-11", export_part_matrix_csv(rollup))
+
 
 class TestCliBehaviorAndExitCodes(unittest.TestCase):
     def test_cli_demo_exits_0_and_links_bomxml(self) -> None:
@@ -386,7 +500,44 @@ class TestCliBehaviorAndExitCodes(unittest.TestCase):
         code_info, out_info, _ = _run_cli(["info"])
         self.assertEqual(code_info, 0)
         self.assertIn("Feb 4, 2026", out_info)
+        self.assertIn("2025/2364", out_info)
         self.assertIn("https://bomxml.cuhuuhoang.com", out_info)
+
+    def test_cli_expired_6a_and_check_exemption_subcommand(self) -> None:
+        # Expired 6(a) via stdin -> exit 1 under default and rohs-only
+        code_exp, out_exp, err_exp = _run_cli(
+            ["scan", "-", "--format", "json"], stdin_bytes=EXPIRED_6A_XML.encode("utf-8")
+        )
+        self.assertEqual(code_exp, 1, err_exp)
+        data = json.loads(out_exp)
+        self.assertEqual(data["executive"]["rohs_expired_parts"], 1)
+        self.assertEqual(data["parts"][0]["rohs_cliff_status"], "EXPIRED")
+
+        # Resistor with 7(c)-I Jun 30 2027 cliff -> exit 1 under --fail-on cliff-2027
+        code_cliff, _, _ = _run_cli(
+            [
+                "scan",
+                str(FIXTURES_DIR / "HVRC-2512-1M0F_IPC1752A_ClassD.xml"),
+                "--fail-on",
+                "cliff-2027",
+            ]
+        )
+        self.assertEqual(code_cliff, 1)
+
+        # check-exemption subcommand
+        code_ex, out_ex, _ = _run_cli(
+            ["check-exemption", "6(a)", "6(c)", "7(c)-I", "7(c)-V", "--format", "json"]
+        )
+        self.assertEqual(code_ex, 0)
+        ex_list = json.loads(out_ex)
+        self.assertEqual(ex_list[0]["cliff_status"], "EXPIRED")
+        self.assertEqual(ex_list[1]["expiry_date"], "2027-06-30")
+        self.assertEqual(ex_list[2]["cliff_status"], "EXPIRING_2027_06_30")
+        self.assertEqual(ex_list[3]["cliff_status"], "EXPIRING_2027_12_31")
+
+        # --fail-expired exits 1 on broad 6(a)
+        code_ex_fail, _, _ = _run_cli(["check-exemption", "6(a)", "--fail-expired"])
+        self.assertEqual(code_ex_fail, 1)
 
     def test_zero_pii_clean_room_audit(self) -> None:
         forbidden = [

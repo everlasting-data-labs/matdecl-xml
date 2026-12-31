@@ -66,10 +66,14 @@ class RohsExemptionInfo:
     code: str
     scope: str
     status: str
+    expiry_date: str | None = None
+    directive: str = "2011/65/EU Annex III"
+    cliff_status: str = "ACTIVE"  # EXPIRED | EXPIRING_2027_06_30 | EXPIRING_2027_12_31 | ACTIVE
+    replacement_hint: str = ""
 
 
 REFERENCE_METADATA: dict[str, str] = {
-    "rohs_version": "EU RoHS 3 (2011/65/EU + 2015/863)",
+    "rohs_version": "EU RoHS 3 (2011/65/EU + 2015/863 + (EU) 2025/2364, 2025/1802, 2025/2363)",
     "svhc_version": "ECHA REACH Candidate List (253 entries, Feb 4, 2026)",
     "pfas_version": (
         "EU POPs 2019/1021 + REACH Annex XVII PFHxA (EU 2024/2462) + ECHA PFAS Watchlist"
@@ -85,9 +89,27 @@ _EX_ROHS_PREFIX_RE = re.compile(
     r"^(?:eu\s*)?rohs(?:\s*3|\s*2)?\s*(?:annex\s*iii)?\s*[:#-]?\s*", re.IGNORECASE
 )
 _EX_WORD_PREFIX_RE = re.compile(r"^exemption\s*[:#-]?\s*", re.IGNORECASE)
-_EX_PAREN_ROMAN_RE = re.compile(r"^(\d+)\(([a-z])-([IVX]+)\)$", re.IGNORECASE)
-_EX_COMPACT_RE = re.compile(r"^(\d+)([a-z])(?:-([IVX]+))?$", re.IGNORECASE)
-_EX_STD_RE = re.compile(r"^(\d+)\(([a-z])\)(?:-([ivx]+))?$", re.IGNORECASE)
+_EX_PAREN_ROMAN_RE = re.compile(r"^(\d+)\(([a-z])\s*-\s*([IVX]+)\)$", re.IGNORECASE)
+_EX_COMPACT_RE = re.compile(r"^(\d+)([a-z])(?:\s*-\s*([IVX]+))?$", re.IGNORECASE)
+_EX_STD_RE = re.compile(r"^(\d+)\(([a-z])\)(?:\s*-\s*([ivx]+))?$", re.IGNORECASE)
+
+_CLIFF_PRIORITY: dict[str, int] = {
+    "EXPIRED": 0,
+    "EXPIRING_2027_06_30": 1,
+    "EXPIRING_2027_12_31": 2,
+    "ACTIVE": 3,
+}
+
+
+def compare_cliff_severity(a: str, b: str) -> int:
+    """Compare RoHS cliff urgency (negative means `a` is more urgent than `b`)."""
+    return _CLIFF_PRIORITY.get(a, 99) - _CLIFF_PRIORITY.get(b, 99)
+
+
+def get_rohs_exemption_info(raw_code: str | None) -> RohsExemptionInfo | None:
+    """Return normalized RoHS Annex III exemption metadata including 2026-2027 cliff status."""
+    norm = normalize_exemption_code(raw_code)
+    return ROHS_EXEMPTIONS.get(norm)
 
 
 def normalize_cas(raw: str | None) -> str:
@@ -141,85 +163,235 @@ def normalize_exemption_code(raw: str | None) -> str:
 
 
 ROHS_EXEMPTIONS: dict[str, RohsExemptionInfo] = {
+    # --- Series 6: Lead in Steel, Aluminium & Copper Alloys — Delegated Directive (EU) 2025/2364 ---
     "6(a)": RohsExemptionInfo(
         code="6(a)",
-        scope="Lead as an alloying element in steel for machining purposes & galvanized steel (<=0.35% Pb)",
-        status="Annex III — Renewal / phase-out transition; verify 6(a)-I / 6(a)-II applicability",
+        scope="Legacy broad entry: Lead as an alloying element in steel for machining purposes & galvanized steel (<=0.35% Pb)",
+        status="EXPIRED 2026-12-11 under (EU) 2025/2364 — invalid broad citation; remap immediately to 6(a)-I or 6(a)-II",
+        expiry_date="2026-12-11",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRED",
+        replacement_hint="Remap to 6(a)-I (machining steel <=0.35% Pb) or 6(a)-II (batch hot-dip galvanized steel <=0.2% Pb), valid until 2027-06-30.",
     ),
     "6(a)-I": RohsExemptionInfo(
         code="6(a)-I",
-        scope="Lead as an alloying element in steel for machining purposes (<=0.35% Pb) & batch hot-dip galvanized steel (<=0.2% Pb)",
-        status="Annex III — Active under Pack 22 renewal cycle",
+        scope="Lead as an alloying element in steel for machining purposes containing up to 0.35% lead by weight",
+        status="Expires 2027-06-30 (all categories) under (EU) 2025/2364 — track Art. 5(5) renewal or lead-free steel qualification",
+        expiry_date="2027-06-30",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Confirm supplier lead-free steel PCN or monitor EU Commission Art. 5(5) renewal status before 2027-06-30.",
+    ),
+    "6(a)-II": RohsExemptionInfo(
+        code="6(a)-II",
+        scope="Lead as an alloying element in batch hot-dip galvanized steel components containing up to 0.2% lead by weight",
+        status="Expires 2027-06-30 (all categories) under (EU) 2025/2364 — confirm Art. 5(5) renewal or alternate finish",
+        expiry_date="2027-06-30",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Verify hot-dip galvanized steel compliance timeline before the 2027-06-30 cliff.",
     ),
     "6(b)": RohsExemptionInfo(
         code="6(b)",
-        scope="Lead as an alloying element in aluminium (<=0.4% Pb)",
-        status="Annex III — Superseded by 6(b)-I / 6(b)-II; verify sub-code",
+        scope="Legacy broad entry: Lead as an alloying element in aluminium (<=0.4% Pb)",
+        status="Superseded / expires 2027-06-11 under (EU) 2025/2364 — remap to 6(b)-I, 6(b)-II, or 6(b)-III",
+        expiry_date="2027-06-11",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Remap legacy 6(b) to exact sub-entry 6(b)-I (recycled scrap), 6(b)-II (machining Al), or 6(b)-III (casting alloys <=0.3% Pb).",
     ),
     "6(b)-I": RohsExemptionInfo(
         code="6(b)-I",
         scope="Lead in aluminium from lead-bearing aluminium scrap recycling (<=0.4% Pb)",
-        status="Annex III — Active under Pack 22 renewal cycle",
+        status="Expires 2026-12-11 (Cat. 1-7, 10) / 2027-06-30 (Cat. 9 ind., 11) under (EU) 2025/2364 — verify EEE category & 6(b)-III migration",
+        expiry_date="2027-06-30",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Check EEE category (expired 2026-12-11 for Cat. 1-7/10); transition casting alloys to 6(b)-III (<=0.3% Pb).",
     ),
     "6(b)-II": RohsExemptionInfo(
         code="6(b)-II",
         scope="Lead in aluminium for machining purposes (<=0.4% Pb)",
-        status="Annex III — Active under Pack 22 renewal cycle",
+        status="Expires 2027-06-11 (Cat. 1-7, 10) / 2027-06-30 (Cat. 9 ind., 11) under (EU) 2025/2364",
+        expiry_date="2027-06-11",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Qualify lead-free machining aluminium alloys ahead of June 2027 expiry.",
+    ),
+    "6(b)-III": RohsExemptionInfo(
+        code="6(b)-III",
+        scope="Lead in aluminium casting alloys (<=0.3% Pb) stemming from lead-bearing aluminium scrap recycling",
+        status="Expires 2027-06-30 under (EU) 2025/2364",
+        expiry_date="2027-06-30",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Track 2027-06-30 expiry and child mouthing restriction for consumer EEE.",
     ),
     "6(c)": RohsExemptionInfo(
         code="6(c)",
         scope="Copper alloy containing up to 4% lead by weight (brass terminals, connectors, contacts)",
-        status="Annex III — High-volume exemption; renewal pending EU Commission delegated directive",
+        status="June 30, 2027 cliff under (EU) 2025/2364 — high-volume brass alloy; confirm Art. 5(5) renewal or lead-free brass PCN",
+        expiry_date="2027-06-30",
+        directive="(EU) 2025/2364",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Request supplier 2027-06-30 roadmap / lead-free copper alloy alternate and verify REACH Art. 33 SCIP reporting (>0.1% Pb).",
     ),
+    # --- Series 7(a): High-Melting-Temperature Solders (>=85% Pb) — Delegated Directive (EU) 2025/1802 ---
     "7(a)": RohsExemptionInfo(
         code="7(a)",
-        scope="Lead in high melting temperature type solders (>=85% Pb by weight, e.g., die-attach)",
-        status="Annex III — Active under Pack 22 renewal; sub-exemptions 7(a)-I..VII proposed",
+        scope="Broad legacy entry: Lead in high melting temperature type solders (>=85% Pb by weight, e.g., die-attach)",
+        status="June 30, 2027 cliff under (EU) 2025/1802 — broad 7(a) splits into narrow sub-entries 7(a)-I through 7(a)-VII (valid to 2027-12-31)",
+        expiry_date="2027-06-30",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Request supplier remapping from broad 7(a) to exact application sub-entry 7(a)-I..VII (valid until 2027-12-31).",
     ),
+    "7(a)-I": RohsExemptionInfo(
+        code="7(a)-I",
+        scope="High melting temperature solders (>=85% Pb) for internal semiconductor die-attach interconnections",
+        status="Narrow sub-entry under (EU) 2025/1802 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    "7(a)-II": RohsExemptionInfo(
+        code="7(a)-II",
+        scope="High melting temperature solders (>=85% Pb) for integral connections in power semiconductor assemblies",
+        status="Narrow sub-entry under (EU) 2025/1802 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    "7(a)-III": RohsExemptionInfo(
+        code="7(a)-III",
+        scope="High melting temperature solders (>=85% Pb) for first-level hermetic / ceramic-metal solder joints",
+        status="Narrow sub-entry under (EU) 2025/1802 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    "7(a)-IV": RohsExemptionInfo(
+        code="7(a)-IV",
+        scope="High melting temperature solders (>=85% Pb) for high-voltage / high-current power modules & assemblies",
+        status="Narrow sub-entry under (EU) 2025/1802 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    "7(a)-V": RohsExemptionInfo(
+        code="7(a)-V",
+        scope="High melting temperature solders (>=85% Pb) for high-reliability sensors, transducers & thermal junctions",
+        status="Narrow sub-entry under (EU) 2025/1802 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    "7(a)-VI": RohsExemptionInfo(
+        code="7(a)-VI",
+        scope="High melting temperature solders (>=85% Pb) for high-temperature discrete component & lamp terminations",
+        status="Narrow sub-entry under (EU) 2025/1802 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    "7(a)-VII": RohsExemptionInfo(
+        code="7(a)-VII",
+        scope="High melting temperature solders (>=85% Pb) for specialized high-melting assemblies defined in (EU) 2025/1802",
+        status="Narrow sub-entry under (EU) 2025/1802 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/1802",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    # --- Series 7(c): Lead in Glass & Ceramic Components — Delegated Directive (EU) 2025/2363 ---
     "7(c)-I": RohsExemptionInfo(
         code="7(c)-I",
-        scope="Electrical & electronic components containing lead in glass or ceramic other than dielectric ceramic in capacitors (e.g., thick-film resistors, glass seals, piezoelectronic devices)",
-        status="Annex III — Active under Pack 22 renewal cycle; track expiration dates",
+        scope="Electrical & electronic components containing lead in glass or ceramic other than dielectric ceramic in capacitors (e.g., thick-film resistors, glass seals, piezo devices)",
+        status="June 30, 2027 cliff under (EU) 2025/2363 — broad 7(c)-I phases into narrow sub-entries 7(c)-V (glass) & 7(c)-VI (functional ceramics) valid to 2027-12-31",
+        expiry_date="2027-06-30",
+        directive="(EU) 2025/2363",
+        cliff_status="EXPIRING_2027_06_30",
+        replacement_hint="Request updated supplier FMD remapping 7(c)-I to 7(c)-V (glass/glass-matrix) or 7(c)-VI (PZT/PTC ceramics), valid until 2027-12-31.",
     ),
     "7(c)-II": RohsExemptionInfo(
         code="7(c)-II",
         scope="Lead in dielectric ceramic in capacitors for rated voltage >=125V AC or >=250V DC",
-        status="Annex III — Active under Pack 22 renewal cycle",
+        status="Renewed until 2027-12-31 under (EU) 2025/2363",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/2363",
+        cliff_status="EXPIRING_2027_12_31",
     ),
     "7(c)-IV": RohsExemptionInfo(
         code="7(c)-IV",
         scope="Lead in PZT-based dielectric ceramic materials for capacitors in integrated circuits / discrete semiconductors",
-        status="Annex III — Expired for most categories; confirm category 8/9/11 scope",
+        status="Annex III — Expired for Cat. 1-7/10; confirm Cat. 8/9/11 scope",
+        expiry_date=None,
+        directive="2011/65/EU Annex III",
+        cliff_status="ACTIVE",
     ),
+    "7(c)-V": RohsExemptionInfo(
+        code="7(c)-V",
+        scope="Lead in glass or glass-matrix compounds (HV diode glass beads, glass-to-metal seals, low-temp sealing glass, resistive glaze)",
+        status="New sub-entry under (EU) 2025/2363 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/2363",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    "7(c)-VI": RohsExemptionInfo(
+        code="7(c)-VI",
+        scope="Lead in functional ceramics: piezoelectric lead zirconium titanate (PZT) ceramics and PTC thermistor ceramics",
+        status="New sub-entry under (EU) 2025/2363 — expires 2027-12-31",
+        expiry_date="2027-12-31",
+        directive="(EU) 2025/2363",
+        cliff_status="EXPIRING_2027_12_31",
+    ),
+    # --- Other Common Annex III Exemptions ---
     "8(b)": RohsExemptionInfo(
         code="8(b)",
         scope="Cadmium and its compounds in electrical contacts",
         status="Annex III — Transitioned to 8(b)-I for specific circuit breakers/relays",
+        expiry_date=None,
+        directive="2011/65/EU Annex III",
+        cliff_status="ACTIVE",
     ),
     "8(b)-I": RohsExemptionInfo(
         code="8(b)-I",
         scope="Cadmium and its compounds in electrical contacts for circuit breakers, thermal sensing controls, relays",
         status="Annex III — Active under renewal review",
+        expiry_date=None,
+        directive="2011/65/EU Annex III",
+        cliff_status="ACTIVE",
     ),
     "15": RohsExemptionInfo(
         code="15",
         scope="Lead in solders to complete a viable electrical connection between semiconductor die and carrier (Flip Chip)",
         status="Annex III — Narrowed to 15(a) for large die / high-reliability packages",
+        expiry_date=None,
+        directive="2011/65/EU Annex III",
+        cliff_status="ACTIVE",
     ),
     "15(a)": RohsExemptionInfo(
         code="15(a)",
         scope="Lead in solders for Flip Chip semiconductor die-to-carrier where specific technical criteria apply",
         status="Annex III — Active under renewal review",
+        expiry_date=None,
+        directive="2011/65/EU Annex III",
+        cliff_status="ACTIVE",
     ),
     "29": RohsExemptionInfo(
         code="29",
         scope="Lead bound in crystal glass (Annex I Directive 69/493/EEC)",
         status="Annex III — Active",
+        expiry_date=None,
+        directive="2011/65/EU Annex III",
+        cliff_status="ACTIVE",
     ),
     "34": RohsExemptionInfo(
         code="34",
         scope="Lead in cermet-based trimmer potentiometer elements",
         status="Annex III — Active under renewal review",
+        expiry_date=None,
+        directive="2011/65/EU Annex III",
+        cliff_status="ACTIVE",
     ),
 }
 

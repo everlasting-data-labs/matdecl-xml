@@ -2,10 +2,10 @@
 
 **Zero-dependency, XXE-safe Python 3.10+ parser and hardware compliance screener for IPC-1752A, IPC-1752B (+ SCIP), and IEC 62474 Material Declaration XML files.**
 
-Screen supplier Full Material Declarations (FMDs) and compliance XMLs directly in your terminal or hardware CI/CD pipeline against **EU RoHS 3 (with Annex III exemptions)**, **ECHA REACH SVHC (aligned through the Feb 4, 2026 253-entry Candidate List)**, **EU PFAS / EU POPs**, and optional **Custom OEM RSL CSV watchlists** — 100% locally with **zero external packages** and **zero network calls**.
+Screen supplier Full Material Declarations (FMDs) and compliance XMLs directly in your terminal or hardware CI/CD pipeline against **EU RoHS 3 + 2027 Annex III Exemption Expiry Cliff Radar (`(EU) 2025/2364`, `(EU) 2025/1802`, `(EU) 2025/2363`)**, **ECHA REACH SVHC (aligned through the Feb 4, 2026 253-entry Candidate List)**, **EU PFAS / EU POPs**, and optional **Custom OEM RSL CSV watchlists** — 100% locally with **zero external packages** and **zero network calls**.
 
-> **Need multi-sheet Excel (`.xlsx`) BOM Rollups without installing Python?**  
-> Try **[BomXML Rollup](https://bomxml.cuhuuhoang.com)** — a 100% browser-local (zero-upload NDA-safe) web tool built on the same screening engine that converts batches of IPC-1752A/B & IEC 62474 XMLs into a 4-tab `.xlsx` compliance workbook (`Free` up to 5 XMLs, `$59` Pro Unlimited, `$149` Hardware Team 5-seat packs).
+> **Need multi-sheet Excel (`.xlsx`) BOM Rollups, EN IEC 63000 CoC PDFs, or Supplier Chaser RFQ exports without installing Python?**  
+> Try **[BomXML Rollup](https://bomxml.cuhuuhoang.com)** — a 100% browser-local (zero-upload NDA-safe) web tool built on the same screening engine (`Free` up to 5 XMLs, `$59` Pro Unlimited, `$149` Hardware Team 5-seat packs). See also the **[2027 EU RoHS Exemption Cliff Guide](https://bomxml.cuhuuhoang.com/rohs-2027-exemption-cliff)**.
 
 ---
 
@@ -17,8 +17,11 @@ Screen supplier Full Material Declarations (FMDs) and compliance XMLs directly i
   - **IEC 62474** — `<CompositionDeclaration>` (`<Material>`/`<Substance>`) and `<ComplianceDeclaration>` (`<DSList>`/`<DS>`)
 - **Hardened XXE-Safe XML Parsing (Pure Stdlib):**
   - Explicitly rejects `<!DOCTYPE>`, `<!ENTITY>`, `<!ELEMENT>`, `<!ATTLIST>`, and `<!NOTATION>` declarations before parsing, plus parser-level `expat` handler guards, 25 MiB size limit, nesting depth cap (`64`), and element count cap (`250,000`).
-- **Dual-Scope Compliance Engine:**
-  - **EU RoHS 3 (`2011/65/EU` + `2015/863`):** Evaluates homogeneous-material concentration against `1,000 ppm` (`100 ppm` strict threshold for Cadmium!) and normalizes 16 common Annex III exemptions (`7(c-I)` → `7(c)-I`, `6c` → `6(c)`).
+- **Dual-Scope Compliance Engine & 2027 RoHS Cliff Radar (`v0.2.0`):**
+  - **EU RoHS 3 (`2011/65/EU` + `2015/863`) + `(EU) 2025/2364`, `(EU) 2025/1802`, `(EU) 2025/2363`:** Evaluates homogeneous-material concentration against `1,000 ppm` (`100 ppm` strict threshold for Cadmium!) and tracks **27 Annex III exemptions** with exact statutory expiry dates and cliff statuses:
+    - Broad **`6(a)`** (`EXPIRED 2026-12-11`) → emits `CRITICAL` **`ROHS_EXEMPTION_EXPIRED`** (fails CI exit `1`; remap to `6(a)-I` / `6(a)-II`).
+    - **`6(a)-I`, `6(a)-II`, `6(b)*`, `6(c)`, `7(a)`, `7(c)-I`** → **`EXPIRING_2027_06_30`** (June 30, 2027 cliff).
+    - **`7(a)-I..VII`, `7(c)-II`, `7(c)-V`, `7(c)-VI`** → **`EXPIRING_2027_12_31`** (December 31, 2027 sub-entries).
   - **ECHA REACH SVHC (Feb 4, 2026, 253-entry Candidate List):** Aggregates mass per CAS across the full article for **Article 33 / SCIP** (`>1,000 ppm` / `0.1 wt%`) while separately flagging homogeneous-material exceedances for CJEU C-106/14 sub-article review. Covers recent additions including **n-Hexane**, **Bisphenol AF (Feb 2026)**, and **DBDPE (Nov 2025)**.
   - **EU PFAS & EU POPs:** Flags ultra-strict trace limits (`25 ppb` / `0.025 ppm` for PFOA, PFHxS, PFHxA, C9–C14 PFCAs) plus electronics fluoropolymers (PTFE, PVDF, FEP, PFA, ETFE, FKM) for US EPA TSCA 8(a)(7) & EU Universal PFAS tracking.
   - **Supplier Claim vs. Chemistry Audit:** Automatically catches declarations claiming `"RoHS Compliant"` whose actual FMD chemistry exceeds limits or relies on undeclared exemptions.
@@ -76,10 +79,11 @@ matdecl scan ./supplier-fmds/ --format csv-alerts -o alerts.csv
 matdecl scan ./supplier-fmds/ --rsl ./oem-rsl.csv
 ```
 
-### 3. Validate CAS Numbers Directly
+### 3. Validate CAS Numbers & Check 2027 RoHS Annex III Exemption Cliffs
 
 ```bash
 matdecl check-cas "CAS 007439-92-1" 84852-53-9 7440-43-9 9002-84-0
+matdecl check-exemption 6(a) 6(c) 7(c)-I 7(c)-V 7(a)-I
 ```
 
 ### 4. Hardware CI/CD Gate (GitHub Actions Example)
@@ -102,8 +106,9 @@ jobs:
 ```
 
 Available `--fail-on` policies:
-- `action-required` *(default)* — fails (`1`) on RoHS 3 FAIL, REACH SVHC Art. 33 (`>1,000 ppm`), EU PFAS/POPs restricted exceedance, Custom RSL hit, or Supplier Claim Mismatch.
-- `rohs-only` — fails (`1`) strictly on unexempted RoHS 3 exceedances.
+- `action-required` *(default)* — fails (`1`) on RoHS 3 FAIL / expired **`6(a)`** (`ROHS_EXEMPTION_EXPIRED`), REACH SVHC Art. 33 (`>1,000 ppm`), EU PFAS/POPs restricted exceedance, Custom RSL hit, or Supplier Claim Mismatch.
+- `rohs-only` — fails (`1`) on unexempted RoHS 3 exceedances or expired exemptions (`6(a)`).
+- `cliff-2027` — fails (`1`) on any `action-required` finding OR any part exposed to the 2027 RoHS expiry cliff (`EXPIRING_2027_06_30` / `EXPIRING_2027_12_31`).
 - `strict` — fails (`1`) on any non-`COMPLIANT` verdict (including RoHS Annex III exemptions, SVHC homogeneous reviews, and PFAS fluoropolymer watchlist hits).
 - `none` — always exits `0` on valid XML (useful for reporting pipelines).
 

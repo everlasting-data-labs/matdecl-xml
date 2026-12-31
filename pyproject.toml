@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "matdecl-xml"
-version = "0.1.0"
-description = "Zero-dependency, XXE-safe IPC-1752A/B & IEC 62474 Material Declaration XML parser and RoHS 3 / REACH SVHC (Feb 2026) / EU PFAS & POPs compliance screener CLI."
+version = "0.2.0"
+description = "Zero-dependency, XXE-safe IPC-1752A/B & IEC 62474 Material Declaration XML parser with (EU) 2025/2364 2027 RoHS Exemption Cliff Radar, REACH SVHC (Feb 2026), and EU PFAS/POPs screener CLI."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -23,6 +23,7 @@ keywords = [
   "iec-62474",
   "material-declaration",
   "rohs",
+  "rohs-exemptions",
   "reach",
   "svhc",
   "scip",

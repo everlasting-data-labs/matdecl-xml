@@ -42,6 +42,8 @@ from .substances import (
     RohsEntry,
     RohsExemptionInfo,
     SvhcEntry,
+    compare_cliff_severity,
+    get_rohs_exemption_info,
     is_valid_cas_number,
     normalize_cas,
     normalize_exemption_code,
@@ -49,7 +51,7 @@ from .substances import (
 )
 from .xml_safe import UnsafeXmlError, XmlNode, XmlParseError, parse_xml_safe
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
@@ -60,6 +62,8 @@ __all__ = [
     "normalize_cas",
     "is_valid_cas_number",
     "normalize_exemption_code",
+    "compare_cliff_severity",
+    "get_rohs_exemption_info",
     "parse_custom_watchlist_csv",
     "REFERENCE_METADATA",
     "DATABASE_STATS",
