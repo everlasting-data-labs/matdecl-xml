@@ -26,7 +26,7 @@ Screen supplier Full Material Declarations (FMDs) and compliance XMLs directly i
   - **EU PFAS & EU POPs:** Flags ultra-strict trace limits (`25 ppb` / `0.025 ppm` for PFOA, PFHxS, PFHxA, C9–C14 PFCAs) plus electronics fluoropolymers (PTFE, PVDF, FEP, PFA, ETFE, FKM) for US EPA TSCA 8(a)(7) & EU Universal PFAS tracking.
   - **Supplier Claim vs. Chemistry Audit:** Automatically catches declarations claiming `"RoHS Compliant"` whose actual FMD chemistry exceeds limits or relies on undeclared exemptions.
 - **CAS Normalization & Check-Digit Verification:** Normalizes noisy supplier strings (`CAS 007439-92-1` → `7439-92-1`) and validates standard CAS Registry Number check digits.
-- **CI/CD Ready:** Structured `table`, `json`, `csv-parts`, `csv-substances`, and `csv-alerts` (RFC 4180 formula-injection-neutralized) outputs with deterministic exit codes (`0` pass, `1` compliance fail, `2` parse/XXE error).
+- **CI/CD & GitHub Action Ready:** Structured `table`, `json`, `sarif` (SARIF 2.1.0 for GitHub Code Scanning), `markdown` (`$GITHUB_STEP_SUMMARY`), `csv-parts`, `csv-substances`, and `csv-alerts` (RFC 4180 formula-injection-neutralized) outputs with deterministic exit codes (`0` pass, `1` compliance fail, `2` parse/XXE error).
 
 ---
 
@@ -86,31 +86,79 @@ matdecl check-cas "CAS 007439-92-1" 84852-53-9 7440-43-9 9002-84-0
 matdecl check-exemption 6(a) 6(c) 7(c)-I 7(c)-V 7(a)-I
 ```
 
-### 4. Hardware CI/CD Gate (GitHub Actions Example)
+### 4. GitHub Action — Hardware BOM Compliance Gate + SARIF Code Scanning
 
-`matdecl scan` exits with `0` on pass, `1` on compliance failure, and `2` on malformed/XXE XML:
+Add `everlasting-data-labs/matdecl-xml` directly to any hardware repository to screen supplier IPC-1752A/B & IEC 62474 XML declarations on every push or pull request — with **zero PyPI/network installs** (runs pure stdlib directly from the Action repo), automatic **`$GITHUB_STEP_SUMMARY`** Markdown reports, and **SARIF 2.1.0** annotations in the GitHub Security tab:
 
 ```yaml
-name: BOM Material Compliance Check
+name: BOM Material Compliance Gate
 on: [push, pull_request]
+
+permissions:
+  contents: read
+  security-events: write
+
 jobs:
-  matdecl:
+  bom-compliance:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - name: Screen IPC-1752A/B & IEC 62474 XMLs (RoHS 2027 Cliff + REACH SVHC)
+        id: matdecl
+        uses: everlasting-data-labs/matdecl-xml@v0.2.1
         with:
-          python-version: "3.12"
-      - run: pip install matdecl-xml
-      - run: matdecl scan hardware/compliance-xml/ --fail-on action-required
+          path: hardware/compliance-xml/
+          fail-on: cliff-2027          # action-required | rohs | svhc | cliff-2027 | any | none
+          sarif-output: matdecl.sarif
+          json-output: matdecl-audit.json
+
+      - name: Upload SARIF 2.1.0 findings to GitHub Code Scanning
+        if: always() && steps.matdecl.outputs.sarif-file != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.matdecl.outputs.sarif-file }}
+          category: matdecl-xml
 ```
 
-Available `--fail-on` policies:
+#### Action Inputs
+
+| Input | Default | Description |
+| :--- | :--- | :--- |
+| `files` | `""` | XML file path(s), glob pattern(s), or directory (space- or newline-separated). Overrides `path` when set. |
+| `path` | `.` | Directory or XML file path to scan when `files` is not provided. |
+| `fail-on` | `action-required` | Gate policy: `action-required`, `rohs` / `rohs-only`, `svhc`, `cliff-2027`, `any` / `strict`, or `none`. |
+| `rsl` | `""` | Optional Custom OEM RSL / SVHC CSV watchlist path (`cas,name,list,threshold_ppm,notes`). |
+| `recursive` | `true` | Recursively discover `*.xml` files inside directories (`true` / `false`). |
+| `sarif-output` | `""` | Output path for a SARIF 2.1.0 report (`github/codeql-action/upload-sarif@v3` compatible). |
+| `json-output` | `""` | Output path for a full JSON audit report with SHA-256 declaration digests. |
+| `summary` | `true` | Append an executive compliance Markdown table to `$GITHUB_STEP_SUMMARY`. |
+| `python-version` | `3.12` | Python 3.10+ version configured via `actions/setup-python`. |
+
+#### Action Outputs
+
+| Output | Description |
+| :--- | :--- |
+| `verdict` | Overall BOM verdict (`COMPLIANT`, `WATCHLIST_REVIEW`, `EXEMPT_AUDIT`, `ACTION_REQUIRED`, or `ERROR`). |
+| `expired-exemptions` | Count of parts citing expired EU RoHS Annex III exemptions (e.g., broad `6(a)` expired `2026-12-11`). |
+| `cliff-2027-count` | Count of parts relying on EU RoHS Annex III exemptions expiring in 2027 (`2027-06-30` or `2027-12-31`). |
+| `svhc-count` | Count of parts with ECHA REACH SVHC Article 33 (`>0.1 wt%` / `1,000 ppm`) alerts. |
+| `sarif-file` | Path to generated SARIF 2.1.0 file (empty if `sarif-output` was unset). |
+| `json-file` | Path to generated JSON audit file (empty if `json-output` was unset). |
+| `rohs-fail-count` | Count of parts failing EU RoHS 3 (unexempted exceedance or expired exemption). |
+| `total-parts` | Total number of parts screened across all matched XML declarations. |
+
+#### CLI `--fail-on` Policies
+
+`matdecl scan` exits with `0` on pass, `1` on compliance failure, and `2` on malformed/XXE XML:
 - `action-required` *(default)* — fails (`1`) on RoHS 3 FAIL / expired **`6(a)`** (`ROHS_EXEMPTION_EXPIRED`), REACH SVHC Art. 33 (`>1,000 ppm`), EU PFAS/POPs restricted exceedance, Custom RSL hit, or Supplier Claim Mismatch.
-- `rohs-only` — fails (`1`) on unexempted RoHS 3 exceedances or expired exemptions (`6(a)`).
+- `rohs` / `rohs-only` — fails (`1`) on unexempted RoHS 3 exceedances or expired exemptions (`6(a)`).
+- `svhc` — fails (`1`) on ECHA REACH SVHC Article 33 (`>1,000 ppm` article) alerts.
 - `cliff-2027` — fails (`1`) on any `action-required` finding OR any part exposed to the 2027 RoHS expiry cliff (`EXPIRING_2027_06_30` / `EXPIRING_2027_12_31`).
-- `strict` — fails (`1`) on any non-`COMPLIANT` verdict (including RoHS Annex III exemptions, SVHC homogeneous reviews, and PFAS fluoropolymer watchlist hits).
+- `any` / `strict` — fails (`1`) on any non-`COMPLIANT` verdict (including RoHS Annex III exemptions, SVHC homogeneous reviews, and PFAS fluoropolymer watchlist hits).
 - `none` — always exits `0` on valid XML (useful for reporting pipelines).
+
+Need a visual **4-sheet Excel (`.xlsx`) BOM Rollup, EN IEC 63000 CoC PDF, or Supplier Chaser RFQ export**? Open **[bomxml.cuhuuhoang.com](https://bomxml.cuhuuhoang.com/)** (100% browser-local, zero file upload).
 
 ---
 

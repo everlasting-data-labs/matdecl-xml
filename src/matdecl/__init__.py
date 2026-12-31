@@ -1,13 +1,17 @@
 """matdecl: Zero-dependency IPC-1752A/B & IEC 62474 XML parser and compliance screener."""
 
+from ._version import __version__
 from .fixtures import DEMO_XML_FIXTURES, SAMPLE_CUSTOM_RSL_CSV
 from .formatters import (
+    compute_overall_verdict,
     export_alerts_csv,
     export_all_substances_csv,
     export_audit_json,
+    export_markdown_summary,
     export_part_matrix_csv,
     format_summary_table,
 )
+from .sarif import build_sarif_log, export_sarif_json
 from .parser import (
     DeclarationMetadata,
     ParsedDeclarationFile,
@@ -51,8 +55,6 @@ from .substances import (
 )
 from .xml_safe import UnsafeXmlError, XmlNode, XmlParseError, parse_xml_safe
 
-__version__ = "0.2.0"
-
 __all__ = [
     "__version__",
     "UnsafeXmlError",
@@ -95,10 +97,14 @@ __all__ = [
     "BomRollupResult",
     "screen_bom_declarations",
     "format_summary_table",
+    "compute_overall_verdict",
+    "export_markdown_summary",
     "export_part_matrix_csv",
     "export_all_substances_csv",
     "export_alerts_csv",
     "export_audit_json",
+    "build_sarif_log",
+    "export_sarif_json",
     "DEMO_XML_FIXTURES",
     "SAMPLE_CUSTOM_RSL_CSV",
 ]

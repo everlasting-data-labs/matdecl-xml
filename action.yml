@@ -1,0 +1,99 @@
+name: "BOM XML Rollup — IPC-1752A/B, IEC 62474 & EU RoHS 2027 Cliff Gate"
+author: "Everlasting Data Labs"
+description: "Screen IPC-1752A/B & IEC 62474 BOM XMLs for EU RoHS 3, 2027 exemption cliff, REACH SVHC & PFAS with SARIF & Step Summary."
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  files:
+    description: "XML file path(s), glob pattern(s), or directory (space- or newline-separated). Overrides 'path' when set."
+    required: false
+    default: ""
+  path:
+    description: "Directory or XML file path to scan when 'files' is not provided."
+    required: false
+    default: "."
+  fail-on:
+    description: "CI gate policy: action-required (default), rohs, rohs-only, svhc, cliff-2027, any, strict, or none."
+    required: false
+    default: "action-required"
+  rsl:
+    description: "Optional path to a Custom OEM RSL / SVHC CSV watchlist (cas,name,list,threshold_ppm,notes)."
+    required: false
+    default: ""
+  recursive:
+    description: "Recursively scan subdirectories for *.xml declarations (true or false)."
+    required: false
+    default: "true"
+  sarif-output:
+    description: "Optional file path to emit a SARIF 2.1.0 report for GitHub Code Scanning (upload-sarif)."
+    required: false
+    default: ""
+  json-output:
+    description: "Optional file path to emit a full JSON compliance audit report with SHA-256 digests."
+    required: false
+    default: ""
+  summary:
+    description: "Write a Markdown compliance summary table to $GITHUB_STEP_SUMMARY (true or false)."
+    required: false
+    default: "true"
+  python-version:
+    description: "Python 3.10+ version configured via actions/setup-python."
+    required: false
+    default: "3.12"
+
+outputs:
+  verdict:
+    description: "Overall BOM gate verdict (COMPLIANT, WATCHLIST_REVIEW, EXEMPT_AUDIT, ACTION_REQUIRED, or ERROR)."
+    value: ${{ steps.scan.outputs.verdict }}
+  expired-exemptions:
+    description: "Count of parts citing expired EU RoHS Annex III exemptions (e.g., broad 6(a) expired 2026-12-11)."
+    value: ${{ steps.scan.outputs.expired-exemptions }}
+  cliff-2027-count:
+    description: "Count of parts relying on EU RoHS Annex III exemptions expiring in 2027 (2027-06-30 or 2027-12-31)."
+    value: ${{ steps.scan.outputs.cliff-2027-count }}
+  svhc-count:
+    description: "Count of parts triggering ECHA REACH SVHC Article 33 (>0.1 wt% / 1,000 ppm) alerts."
+    value: ${{ steps.scan.outputs.svhc-count }}
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 file (empty when sarif-output is unset)."
+    value: ${{ steps.scan.outputs.sarif-file }}
+  json-file:
+    description: "Path to the generated JSON audit report file (empty when json-output is unset)."
+    value: ${{ steps.scan.outputs.json-file }}
+  rohs-fail-count:
+    description: "Count of parts failing EU RoHS 3 (unexempted exceedance or expired exemption)."
+    value: ${{ steps.scan.outputs.rohs-fail-count }}
+  total-parts:
+    description: "Total number of component parts screened across all matched XML declarations."
+    value: ${{ steps.scan.outputs.total-parts }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Run matdecl-xml BOM compliance gate
+      id: scan
+      shell: bash
+      env:
+        MATDECL_ACTION_PATH: ${{ github.action_path }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_RSL: ${{ inputs.rsl }}
+        INPUT_RECURSIVE: ${{ inputs.recursive }}
+        INPUT_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        INPUT_JSON_OUTPUT: ${{ inputs.json-output }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+      run: |
+        PY="python3"
+        if ! command -v "$PY" >/dev/null 2>&1; then
+          PY="python"
+        fi
+        "$PY" -c 'import os, sys; sys.path.insert(0, os.path.join(os.environ["MATDECL_ACTION_PATH"], "src")); from matdecl.action import main; raise SystemExit(main())'

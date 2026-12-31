@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "matdecl-xml"
-version = "0.2.0"
-description = "Zero-dependency, XXE-safe IPC-1752A/B & IEC 62474 Material Declaration XML parser with (EU) 2025/2364 2027 RoHS Exemption Cliff Radar, REACH SVHC (Feb 2026), and EU PFAS/POPs screener CLI."
+version = "0.2.1"
+description = "Zero-dependency, XXE-safe IPC-1752A/B & IEC 62474 Material Declaration XML parser with (EU) 2025/2364 2027 RoHS Exemption Cliff Radar, REACH SVHC (Feb 2026), EU PFAS/POPs, and SARIF 2.1.0 CLI & GitHub Action."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -32,6 +32,8 @@ keywords = [
   "compliance",
   "hardware",
   "xml",
+  "sarif",
+  "github-action",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",

@@ -51,6 +51,81 @@ jobs:
           matdecl info
           matdecl demo
           matdecl scan tests/fixtures/CGA3E2X7R1H104K_IEC62474.xml --format json
+          matdecl scan tests/fixtures/CGA3E2X7R1H104K_IEC62474.xml --format sarif
+          matdecl scan tests/fixtures/CGA3E2X7R1H104K_IEC62474.xml --format markdown
+
+  action-smoke:
+    name: Smoke test composite GitHub Action
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Action on clean IEC 62474 fixture (strict pass)
+        id: clean_gate
+        uses: ./
+        with:
+          files: tests/fixtures/CGA3E2X7R1H104K_IEC62474.xml
+          fail-on: strict
+          sarif-output: /tmp/matdecl-clean.sarif
+          json-output: /tmp/matdecl-clean.json
+
+      - name: Verify clean fixture outputs
+        shell: bash
+        run: |
+          test "${{ steps.clean_gate.outputs.verdict }}" = "COMPLIANT"
+          test "${{ steps.clean_gate.outputs.expired-exemptions }}" = "0"
+          test "${{ steps.clean_gate.outputs.cliff-2027-count }}" = "0"
+          test "${{ steps.clean_gate.outputs.svhc-count }}" = "0"
+          test "${{ steps.clean_gate.outputs.sarif-file }}" = "/tmp/matdecl-clean.sarif"
+          test -s /tmp/matdecl-clean.sarif
+          test -s /tmp/matdecl-clean.json
+
+      - name: Run Action on full fixtures directory (SARIF + Step Summary)
+        id: all_fixtures
+        uses: ./
+        with:
+          path: tests/fixtures
+          fail-on: none
+          sarif-output: /tmp/matdecl-all.sarif
+          json-output: /tmp/matdecl-all.json
+
+      - name: Verify multi-fixture outputs and SARIF 2.1.0 schema
+        shell: bash
+        run: |
+          test "${{ steps.all_fixtures.outputs.verdict }}" = "ACTION_REQUIRED"
+          test "${{ steps.all_fixtures.outputs.expired-exemptions }}" = "0"
+          test "${{ steps.all_fixtures.outputs.cliff-2027-count }}" = "2"
+          test "${{ steps.all_fixtures.outputs.svhc-count }}" = "1"
+          python3 - <<'PY'
+          import json
+          with open("/tmp/matdecl-all.sarif", encoding="utf-8") as fh:
+              sarif = json.load(fh)
+          assert sarif["version"] == "2.1.0", sarif.get("version")
+          run = sarif["runs"][0]
+          assert run["tool"]["driver"]["name"] == "matdecl-xml"
+          assert len(run["results"]) >= 4, len(run["results"])
+          uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in run["results"]}
+          assert "tests/fixtures/PWR-HD40-12P_IPC1752B_SVHC.xml" in uris, uris
+          assert "tests/fixtures/HVRC-2512-1M0F_IPC1752A_ClassD.xml" in uris, uris
+          print("SARIF 2.1.0 verified:", len(run["results"]), "results across", sorted(uris))
+          PY
+
+      - name: Run Action cliff-2027 gate on 7(c)-I resistor (expect failure)
+        id: cliff_gate
+        continue-on-error: true
+        uses: ./
+        with:
+          files: tests/fixtures/HVRC-2512-1M0F_IPC1752A_ClassD.xml
+          fail-on: cliff-2027
+
+      - name: Verify cliff-2027 gate failed as expected
+        shell: bash
+        run: |
+          test "${{ steps.cliff_gate.outcome }}" = "failure"
+          test "${{ steps.cliff_gate.outputs.verdict }}" = "EXEMPT_AUDIT"
+          test "${{ steps.cliff_gate.outputs.cliff-2027-count }}" = "1"
 
   build-check:
     name: Build sdist & wheel

@@ -8,15 +8,17 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from . import __version__
+from ._version import __version__
 from .fixtures import DEMO_XML_FIXTURES
 from .formatters import (
     export_alerts_csv,
     export_all_substances_csv,
     export_audit_json,
+    export_markdown_summary,
     export_part_matrix_csv,
     format_summary_table,
 )
+from .sarif import export_sarif_json
 from .parser import (
     ParsedDeclarationFile,
     parse_material_declaration_file,
@@ -89,21 +91,44 @@ def _load_custom_rsl(rsl_path: str | None) -> list[CustomWatchEntry]:
     return entries
 
 
-def _should_fail(rollup: BomRollupResult, fail_on: str) -> bool:
-    if fail_on == "none":
+FAIL_ON_POLICIES: tuple[str, ...] = (
+    "action-required",
+    "rohs",
+    "rohs-only",
+    "svhc",
+    "cliff-2027",
+    "any",
+    "strict",
+    "none",
+)
+
+
+def evaluate_fail_policy(rollup: BomRollupResult, fail_on: str) -> bool:
+    """Evaluate whether a BOM rollup fails the chosen CI compliance gate policy."""
+    policy = fail_on.strip().lower()
+    if policy == "none":
         return False
-    if fail_on == "rohs-only":
+    if policy in {"rohs", "rohs-only"}:
         return rollup.executive.rohs_fail_parts > 0 or rollup.executive.rohs_expired_parts > 0
-    if fail_on == "cliff-2027":
+    if policy == "svhc":
+        return rollup.executive.svhc_art33_alert_parts > 0
+    if policy == "cliff-2027":
         return (
             rollup.executive.rohs_fail_parts > 0
             or rollup.executive.rohs_cliff_exposed_parts > 0
             or any(p.overall_verdict == "ACTION_REQUIRED" for p in rollup.parts)
         )
-    if fail_on == "strict":
+    if policy in {"any", "strict"}:
         return any(p.overall_verdict != "COMPLIANT" for p in rollup.parts)
-    # Default: "action-required" (RoHS FAIL / EXPIRED 6(a), SVHC Art. 33 >0.1%, PFAS/POPs FAIL, Custom RSL, Claim Mismatch)
-    return any(p.overall_verdict == "ACTION_REQUIRED" for p in rollup.parts)
+    if policy == "action-required":
+        return any(p.overall_verdict == "ACTION_REQUIRED" for p in rollup.parts)
+    raise ValueError(
+        f"Unsupported fail-on policy {fail_on!r}. Expected one of: {', '.join(FAIL_ON_POLICIES)}"
+    )
+
+
+def _should_fail(rollup: BomRollupResult, fail_on: str) -> bool:
+    return evaluate_fail_policy(rollup, fail_on)
 
 
 def _render_output(
@@ -112,9 +137,15 @@ def _render_output(
     fmt: str,
     include_substances: bool,
     quiet: bool,
+    fail_on: str | None = None,
+    failed: bool | None = None,
 ) -> str:
     if fmt == "json":
         return export_audit_json(rollup, include_substances=include_substances)
+    if fmt == "sarif":
+        return export_sarif_json(rollup)
+    if fmt == "markdown":
+        return export_markdown_summary(rollup, fail_on=fail_on, failed=failed)
     if fmt == "csv-parts":
         return export_part_matrix_csv(rollup)
     if fmt == "csv-substances":
@@ -166,11 +197,14 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                 return 2
 
     rollup = screen_bom_declarations(parsed_files, custom_watchlist=custom_rsl)
+    failed = _should_fail(rollup, args.fail_on)
     rendered = _render_output(
         rollup,
         fmt=args.format,
         include_substances=args.include_substances,
         quiet=args.quiet,
+        fail_on=args.fail_on,
+        failed=failed,
     )
     try:
         _emit_output(rendered, args.output)
@@ -178,7 +212,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         sys.stderr.write(f"error: failed to write output '{args.output}': {exc}\n")
         return 2
 
-    return 1 if _should_fail(rollup, args.fail_on) else 0
+    return 1 if failed else 0
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:
@@ -207,11 +241,14 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         for fx in DEMO_XML_FIXTURES
     ]
     rollup = screen_bom_declarations(parsed_files, custom_watchlist=custom_rsl)
+    failed = _should_fail(rollup, args.fail_on)
     rendered = _render_output(
         rollup,
         fmt=args.format,
         include_substances=args.include_substances,
         quiet=args.quiet,
+        fail_on=args.fail_on,
+        failed=failed,
     )
     try:
         _emit_output(rendered, args.output)
@@ -219,7 +256,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         sys.stderr.write(f"error: failed to write output '{args.output}': {exc}\n")
         return 2
 
-    return 1 if _should_fail(rollup, args.fail_on) else 0
+    return 1 if failed else 0
 
 
 def _cmd_check_cas(args: argparse.Namespace) -> int:
@@ -413,7 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument(
         "-f",
         "--format",
-        choices=("table", "json", "csv-parts", "csv-substances", "csv-alerts"),
+        choices=("table", "json", "sarif", "markdown", "csv-parts", "csv-substances", "csv-alerts"),
         default="table",
         help="Output format (default: table)",
     )
@@ -428,12 +465,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_scan.add_argument(
         "--fail-on",
-        choices=("action-required", "rohs-only", "cliff-2027", "strict", "none"),
+        choices=FAIL_ON_POLICIES,
         default="action-required",
         help=(
             "CI failure policy controlling exit code 1 "
             "(default: action-required — fails on RoHS FAIL / EXPIRED 6(a), SVHC Art.33 >0.1%%, "
-            "PFAS/POPs restricted fail, Custom RSL, or Claim Mismatch; cliff-2027 also fails on 2027-expiring exemptions)"
+            "PFAS/POPs restricted fail, Custom RSL, or Claim Mismatch; rohs/rohs-only, svhc, "
+            "cliff-2027, any/strict, none)"
         ),
     )
     p_scan.add_argument(
@@ -462,7 +500,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument(
         "-f",
         "--format",
-        choices=("table", "json", "csv-parts", "csv-substances", "csv-alerts"),
+        choices=("table", "json", "sarif", "markdown", "csv-parts", "csv-substances", "csv-alerts"),
         default="table",
         help="Output format (default: table)",
     )
@@ -482,7 +520,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_demo.add_argument(
         "--fail-on",
-        choices=("none", "action-required", "rohs-only", "cliff-2027", "strict"),
+        choices=("none", "action-required", "rohs", "rohs-only", "svhc", "cliff-2027", "any", "strict"),
         default="none",
         help="Exit-code policy for demo run (default: none so demo exits 0; set action-required or cliff-2027 to test CI exit 1)",
     )

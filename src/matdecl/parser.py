@@ -99,6 +99,7 @@ class ParsedDeclarationFile:
     metadata: DeclarationMetadata
     products: list[ParsedProduct] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    source_path: str = ""
 
 
 def sha256_hex(data: str | bytes) -> str:
@@ -956,6 +957,8 @@ def _parse_single_product(prod_node: XmlNode, fallback_index: int) -> ParsedProd
 def parse_material_declaration_xml(
     xml_input: str | bytes,
     file_name: str = "declaration.xml",
+    *,
+    source_path: str = "",
 ) -> ParsedDeclarationFile:
     """Parse a single IPC-1752A, IPC-1752B, or IEC 62474 XML declaration."""
     warnings: list[str] = []
@@ -1018,6 +1021,7 @@ def parse_material_declaration_xml(
         metadata=metadata,
         products=products,
         warnings=warnings,
+        source_path=source_path,
     )
 
 
@@ -1025,4 +1029,8 @@ def parse_material_declaration_file(path: str | Path) -> ParsedDeclarationFile:
     """Read an XML declaration file from disk and parse it safely."""
     file_path = Path(path)
     raw = file_path.read_bytes()
-    return parse_material_declaration_xml(raw, file_name=file_path.name)
+    return parse_material_declaration_xml(
+        raw,
+        file_name=file_path.name,
+        source_path=str(file_path),
+    )

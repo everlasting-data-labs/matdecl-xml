@@ -336,3 +336,170 @@ def format_summary_table(rollup: BomRollupResult, *, quiet: bool = False) -> str
         )
 
     return "\n".join(lines) + "\n"
+
+
+def _md_cell(val: Any) -> str:
+    """Escape cell values cleanly for GitHub-Flavored Markdown tables."""
+    if val is None:
+        return "—"
+    s = " ".join(str(val).split())
+    if not s:
+        return "—"
+    return s.replace("|", "\\|").replace("`", "'")
+
+
+def compute_overall_verdict(rollup: BomRollupResult) -> str:
+    """Compute a single roll-up BOM verdict across all screened parts."""
+    if any(p.overall_verdict == "ACTION_REQUIRED" for p in rollup.parts):
+        return "ACTION_REQUIRED"
+    if any(p.overall_verdict == "EXEMPT_AUDIT" for p in rollup.parts):
+        return "EXEMPT_AUDIT"
+    if any(p.overall_verdict == "WATCHLIST_REVIEW" for p in rollup.parts):
+        return "WATCHLIST_REVIEW"
+    return "COMPLIANT"
+
+
+def export_markdown_summary(
+    rollup: BomRollupResult,
+    *,
+    fail_on: str | None = None,
+    failed: bool | None = None,
+    max_alerts: int = 50,
+) -> str:
+    """Render a crisp GitHub Step Summary Markdown report for BOM compliance gates."""
+    ex = rollup.executive
+    verdict = compute_overall_verdict(rollup)
+    verdict_badge = {
+        "COMPLIANT": "✅ COMPLIANT",
+        "WATCHLIST_REVIEW": "⚠️ WATCHLIST_REVIEW",
+        "EXEMPT_AUDIT": "⚠️ EXEMPT_AUDIT",
+        "ACTION_REQUIRED": "❌ ACTION_REQUIRED",
+    }.get(verdict, verdict)
+
+    lines: list[str] = [
+        "## 🛡️ matdecl-xml — BOM Compliance & EU RoHS 2027 Cliff Summary",
+        "",
+    ]
+
+    meta_parts = [
+        f"**Verdict:** {verdict_badge}",
+        f"**Files:** `{ex.total_files}`",
+        f"**Parts:** `{ex.total_parts}`",
+        f"**Unique CAS:** `{ex.unique_cas_count}`",
+    ]
+    if fail_on is not None:
+        gate_label = (
+            "FAILED" if failed is True else ("PASSED" if failed is False else "EVALUATED")
+        )
+        meta_parts.append(f"**Gate (`fail-on: {fail_on}`):** `{gate_label}`")
+    lines.append(" | ".join(meta_parts))
+    lines.append("")
+
+    # Executive KPI table
+    lines.extend(
+        [
+            "| Compliance Radar | Status / Count | Scope & Reference |",
+            "| :--- | :---: | :--- |",
+            (
+                f"| **EU RoHS 3** | `{ex.rohs_compliant_parts}` Compliant · "
+                f"`{ex.rohs_exempt_parts}` Exempt · **`{ex.rohs_fail_parts}` Fail** | "
+                "Homogeneous material (`1,000 ppm`; Cd `100 ppm`) |"
+            ),
+            (
+                f"| **Expired Exemptions (`6(a)` Dec 11, 2026)** | "
+                f"**`{ex.rohs_expired_parts}` EXPIRED** | "
+                "Broad `6(a)` expired under `(EU) 2025/2364` — remap to `6(a)-I/II` |"
+            ),
+            (
+                f"| **`2027-06-30` RoHS Exemption Cliff** | "
+                f"**`{ex.rohs_cliff_2027_jun_parts}` parts** | "
+                "`6(a)-I/II`, `6(b)*`, `6(c)`, `7(a)`, `7(c)-I` (`(EU) 2025/2364`, `2025/2363`) |"
+            ),
+            (
+                f"| **`2027-12-31` RoHS Sub-Entries** | "
+                f"`{ex.rohs_cliff_2027_dec_parts}` parts | "
+                "`7(a)-I..VII`, `7(c)-II`, `7(c)-V`, `7(c)-VI` |"
+            ),
+            (
+                f"| **ECHA REACH SVHC** | **`{ex.svhc_art33_alert_parts}` Art. 33 Alert** · "
+                f"`{ex.svhc_homog_review_parts}` Homog. Review | "
+                "Feb 4, 2026 Candidate List (`253` entries, `>1,000 ppm` / SCIP) |"
+            ),
+            (
+                f"| **EU PFAS / EU POPs** | `{ex.pfas_flagged_parts}` Flagged | "
+                "Trace POPs (`25 ppb`) & fluoropolymer watchlist (`PTFE`, `PVDF`, `FEP`) |"
+            ),
+            (
+                f"| **Claim Mismatch / Alerts** | `{ex.claim_mismatch_parts}` Mismatch · "
+                f"`{ex.total_alerts}` Alerts (`{ex.critical_alerts}` CRIT / `{ex.high_alerts}` HIGH) | "
+                "Header compliance claim vs. measured FMD chemistry |"
+            ),
+            "",
+        ]
+    )
+
+    # Part Matrix Table
+    lines.extend(
+        [
+            "### Part Compliance Matrix",
+            "",
+            "| Part Number | Standard | RoHS 3 | Exemptions | 2027 Cliff | REACH SVHC | PFAS / POPs | Verdict |",
+            "| :--- | :--- | :---: | :--- | :--- | :---: | :---: | :---: |",
+        ]
+    )
+    for p in rollup.parts:
+        cliff_cell = (
+            f"{p.rohs_cliff_status} ({p.earliest_exemption_expiry})"
+            if p.earliest_exemption_expiry
+            else p.rohs_cliff_status
+        )
+        lines.append(
+            f"| `{_md_cell(p.part_number)}` | {_md_cell(p.standard)} | `{_md_cell(p.rohs_status)}` | "
+            f"{_md_cell(', '.join(p.rohs_exemptions) if p.rohs_exemptions else '—')} | "
+            f"{_md_cell(cliff_cell)} | `{_md_cell(p.svhc_status)}` | `{_md_cell(p.pfas_status)}` | "
+            f"**`{_md_cell(p.overall_verdict)}`** |"
+        )
+    lines.append("")
+
+    # Top Alerts Table
+    if rollup.alerts:
+        shown = rollup.alerts[:max_alerts]
+        lines.extend(
+            [
+                f"### Flagged Alerts ({ex.total_alerts} total)",
+                "",
+                "| Severity | Finding | Part | CAS | Substance | Measured | Exemption / Expiry |",
+                "| :---: | :--- | :--- | :---: | :--- | ---: | :--- |",
+            ]
+        )
+        for a in shown:
+            measured = f"{a.measured_ppm:,.2f} ppm" if a.measured_ppm is not None else "—"
+            ex_info = a.exemption_code
+            if a.exemption_expiry_date:
+                ex_info = f"{ex_info} ({a.exemption_expiry_date})"
+            lines.append(
+                f"| **`{_md_cell(a.severity)}`** | `{_md_cell(a.finding_code)}` | "
+                f"`{_md_cell(a.part_number)}` | `{_md_cell(a.cas_number)}` | "
+                f"{_md_cell(a.substance_name)} | {measured} | {_md_cell(ex_info)} |"
+            )
+        if len(rollup.alerts) > max_alerts:
+            lines.append("")
+            lines.append(
+                f"_…and {len(rollup.alerts) - max_alerts} additional alerts (see JSON/SARIF output for full details)._"
+            )
+        lines.append("")
+
+    if rollup.warnings:
+        lines.append("### Parser Warnings")
+        lines.append("")
+        for w in rollup.warnings:
+            lines.append(f"- {_md_cell(w)}")
+        lines.append("")
+
+    lines.append(
+        "> **Need a 100% browser-local (zero-upload NDA-safe) 4-sheet Excel (`.xlsx`) BOM Rollup, "
+        "EN IEC 63000 CoC PDF, or Supplier Chaser RFQ export?** "
+        "Open **[BomXML Rollup](https://bomxml.cuhuuhoang.com/)** · "
+        "[2027 EU RoHS Exemption Cliff Guide](https://bomxml.cuhuuhoang.com/rohs-2027-exemption-cliff)"
+    )
+    return "\n".join(lines) + "\n"

@@ -10,6 +10,7 @@ import io
 import json
 from pathlib import Path
 import re
+import tempfile
 import unittest
 
 from matdecl import (
@@ -19,12 +20,16 @@ from matdecl import (
     SVHC_BY_CAS,
     UnsafeXmlError,
     XmlParseError,
+    build_sarif_log,
+    compute_overall_verdict,
     convert_to_milligrams,
     convert_to_ppm,
     export_alerts_csv,
     export_all_substances_csv,
     export_audit_json,
+    export_markdown_summary,
     export_part_matrix_csv,
+    export_sarif_json,
     get_rohs_exemption_info,
     is_valid_cas_number,
     normalize_cas,
@@ -35,6 +40,7 @@ from matdecl import (
     parse_xml_safe,
     screen_bom_declarations,
 )
+from matdecl.action import run_action
 from matdecl.cli import main as cli_main
 
 CLI_ROOT = Path(__file__).resolve().parent.parent
@@ -556,6 +562,247 @@ class TestCliBehaviorAndExitCodes(unittest.TestCase):
                     rx.search(text),
                     f"Forbidden PII pattern {rx.pattern!r} found in {path}",
                 )
+
+
+class TestSarifMarkdownAndGitHubAction(unittest.TestCase):
+    def test_sarif_2_1_0_generation_and_line_resolution(self) -> None:
+        f1 = parse_material_declaration_file(FIXTURES_DIR / "HVRC-2512-1M0F_IPC1752A_ClassD.xml")
+        f2 = parse_material_declaration_file(FIXTURES_DIR / "PWR-HD40-12P_IPC1752B_SVHC.xml")
+        f3 = parse_material_declaration_file(FIXTURES_DIR / "CGA3E2X7R1H104K_IEC62474.xml")
+        rollup = screen_bom_declarations([f1, f2, f3])
+
+        sarif_str = export_sarif_json(rollup, base_dir=CLI_ROOT)
+        sarif = json.loads(sarif_str)
+        self.assertEqual(sarif["version"], "2.1.0")
+        self.assertEqual(sarif["$schema"], "https://json.schemastore.org/sarif-2.1.0.json")
+        self.assertEqual(len(sarif["runs"]), 1)
+
+        run = sarif["runs"][0]
+        driver = run["tool"]["driver"]
+        self.assertEqual(driver["name"], "matdecl-xml")
+        self.assertEqual(driver["informationUri"], "https://bomxml.cuhuuhoang.com")
+        rules_by_id = {r["id"]: r for r in driver["rules"]}
+        self.assertIn("ROHS_EXEMPTION_EXPIRED", rules_by_id)
+        self.assertIn("ROHS_CLIFF_2027_06_30", rules_by_id)
+        self.assertIn("SVHC_ART33_ALERT", rules_by_id)
+
+        # Artifacts should list all 3 files with POSIX relative URIs and sha-256 digests
+        self.assertEqual(len(run["artifacts"]), 3)
+        artifact_uris = {a["location"]["uri"] for a in run["artifacts"]}
+        self.assertIn("tests/fixtures/PWR-HD40-12P_IPC1752B_SVHC.xml", artifact_uris)
+        self.assertIn("tests/fixtures/CGA3E2X7R1H104K_IEC62474.xml", artifact_uris)
+        for art in run["artifacts"]:
+            self.assertEqual(len(art["hashes"]["sha-256"]), 64)
+
+        results = run["results"]
+        self.assertEqual(len(results), len(rollup.alerts))
+        for res in results:
+            self.assertIn(res["ruleId"], rules_by_id)
+            self.assertEqual(driver["rules"][res["ruleIndex"]]["id"], res["ruleId"])
+            self.assertIn(res["level"], {"error", "warning", "note"})
+            loc = res["locations"][0]["physicalLocation"]
+            uri = loc["artifactLocation"]["uri"]
+            self.assertFalse(uri.startswith("/"), uri)
+            self.assertGreaterEqual(loc["region"]["startLine"], 1)
+            self.assertTrue(res["partialFingerprints"]["primaryLocationLineHash"])
+
+        # DBDPE alert should resolve to actual XML line (>1) in PWR-HD40-12P fixture
+        dbdpe_res = next(
+            r
+            for r in results
+            if r["ruleId"] == "SVHC_ART33_ALERT" and r["properties"]["casNumber"] == "84852-53-9"
+        )
+        self.assertEqual(
+            dbdpe_res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "tests/fixtures/PWR-HD40-12P_IPC1752B_SVHC.xml",
+        )
+        self.assertGreater(
+            dbdpe_res["locations"][0]["physicalLocation"]["region"]["startLine"], 1
+        )
+
+        # Clean-only BOM produces valid SARIF 2.1.0 with empty results
+        clean_sarif = build_sarif_log(screen_bom_declarations([f3]), base_dir=CLI_ROOT)
+        self.assertEqual(clean_sarif["version"], "2.1.0")
+        self.assertEqual(clean_sarif["runs"][0]["results"], [])
+
+    def test_markdown_summary_and_cli_sarif_and_fail_policies(self) -> None:
+        p6a = parse_material_declaration_xml(EXPIRED_6A_XML, "expired_6a.xml")
+        f1 = parse_material_declaration_file(FIXTURES_DIR / "HVRC-2512-1M0F_IPC1752A_ClassD.xml")
+        f2 = parse_material_declaration_file(FIXTURES_DIR / "PWR-HD40-12P_IPC1752B_SVHC.xml")
+        rollup = screen_bom_declarations([p6a, f1, f2])
+
+        self.assertEqual(compute_overall_verdict(rollup), "ACTION_REQUIRED")
+        md = export_markdown_summary(rollup, fail_on="cliff-2027", failed=True)
+        self.assertIn("ACTION_REQUIRED", md)
+        self.assertIn("`1` EXPIRED", md)
+        self.assertIn("2027-06-30", md)
+        self.assertIn("`2` Art. 33 Alert", md)
+        self.assertIn("https://bomxml.cuhuuhoang.com/", md)
+
+        # CLI --format sarif & --format markdown
+        code_s, out_s, err_s = _run_cli(
+            ["scan", str(FIXTURES_DIR / "CGA3E2X7R1H104K_IEC62474.xml"), "--format", "sarif"]
+        )
+        self.assertEqual(code_s, 0, err_s)
+        self.assertEqual(json.loads(out_s)["version"], "2.1.0")
+
+        code_m, out_m, err_m = _run_cli(
+            ["scan", str(FIXTURES_DIR / "HVRC-2512-1M0F_IPC1752A_ClassD.xml"), "--format", "markdown"]
+        )
+        self.assertEqual(code_m, 0, err_m)
+        self.assertIn("HVRC-2512-1M0F", out_m)
+        self.assertIn("https://bomxml.cuhuuhoang.com/", out_m)
+
+        # CLI fail-on policies: rohs, svhc, any
+        code_rohs_conn, _, _ = _run_cli(
+            ["scan", str(FIXTURES_DIR / "PWR-HD40-12P_IPC1752B_SVHC.xml"), "--fail-on", "rohs"]
+        )
+        self.assertEqual(code_rohs_conn, 0)
+        code_svhc_conn, _, _ = _run_cli(
+            ["scan", str(FIXTURES_DIR / "PWR-HD40-12P_IPC1752B_SVHC.xml"), "--fail-on", "svhc"]
+        )
+        self.assertEqual(code_svhc_conn, 1)
+        code_svhc_res, _, _ = _run_cli(
+            ["scan", str(FIXTURES_DIR / "HVRC-2512-1M0F_IPC1752A_ClassD.xml"), "--fail-on", "svhc"]
+        )
+        self.assertEqual(code_svhc_res, 0)
+        code_any_res, _, _ = _run_cli(
+            ["scan", str(FIXTURES_DIR / "HVRC-2512-1M0F_IPC1752A_ClassD.xml"), "--fail-on", "any"]
+        )
+        self.assertEqual(code_any_res, 1)
+
+    def test_github_action_runner_outputs_sarif_json_summary_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1. Clean IEC 62474 fixture -> exit 0, COMPLIANT
+            gh_out_1 = tmp_dir / "out1.txt"
+            gh_sum_1 = tmp_dir / "sum1.md"
+            sarif_1 = tmp_dir / "clean.sarif"
+            json_1 = tmp_dir / "clean.json"
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                rc1 = run_action(
+                    {
+                        "INPUT_FILES": str(FIXTURES_DIR / "CGA3E2X7R1H104K_IEC62474.xml"),
+                        "INPUT_FAIL_ON": "any",
+                        "INPUT_SARIF_OUTPUT": str(sarif_1),
+                        "INPUT_JSON_OUTPUT": str(json_1),
+                        "INPUT_SUMMARY": "true",
+                        "GITHUB_OUTPUT": str(gh_out_1),
+                        "GITHUB_STEP_SUMMARY": str(gh_sum_1),
+                    },
+                    base_dir=CLI_ROOT,
+                )
+            self.assertEqual(rc1, 0, err_buf.getvalue())
+            outputs_1 = dict(
+                line.split("=", 1) for line in gh_out_1.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual(outputs_1["verdict"], "COMPLIANT")
+            self.assertEqual(outputs_1["expired-exemptions"], "0")
+            self.assertEqual(outputs_1["cliff-2027-count"], "0")
+            self.assertEqual(outputs_1["svhc-count"], "0")
+            self.assertEqual(outputs_1["sarif-file"], str(sarif_1))
+            self.assertEqual(outputs_1["json-file"], str(json_1))
+            self.assertEqual(json.loads(sarif_1.read_text(encoding="utf-8"))["version"], "2.1.0")
+            self.assertIn("COMPLIANT", gh_sum_1.read_text(encoding="utf-8"))
+
+            # 2. Multi-file + expired 6(a) -> exit 1 under rohs, SARIF + summary still written!
+            expired_xml_path = tmp_dir / "expired_6a.xml"
+            expired_xml_path.write_text(EXPIRED_6A_XML, encoding="utf-8")
+            gh_out_2 = tmp_dir / "out2.txt"
+            gh_sum_2 = tmp_dir / "sum2.md"
+            sarif_2 = tmp_dir / "all.sarif"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc2 = run_action(
+                    {
+                        "INPUT_FILES": f"{expired_xml_path}\n{FIXTURES_DIR / '*.xml'}",
+                        "INPUT_FAIL_ON": "rohs",
+                        "INPUT_SARIF_OUTPUT": str(sarif_2),
+                        "INPUT_SUMMARY": "true",
+                        "GITHUB_OUTPUT": str(gh_out_2),
+                        "GITHUB_STEP_SUMMARY": str(gh_sum_2),
+                    },
+                    base_dir=CLI_ROOT,
+                )
+            self.assertEqual(rc2, 1)
+            outputs_2 = dict(
+                line.split("=", 1) for line in gh_out_2.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual(outputs_2["verdict"], "ACTION_REQUIRED")
+            self.assertEqual(outputs_2["expired-exemptions"], "1")
+            self.assertEqual(outputs_2["cliff-2027-count"], "2")
+            self.assertEqual(outputs_2["svhc-count"], "2")
+            self.assertEqual(outputs_2["rohs-fail-count"], "1")
+            self.assertEqual(outputs_2["total-parts"], "4")
+            sarif_2_data = json.loads(sarif_2.read_text(encoding="utf-8"))
+            rule_ids_2 = {r["ruleId"] for r in sarif_2_data["runs"][0]["results"]}
+            self.assertIn("ROHS_EXEMPTION_EXPIRED", rule_ids_2)
+            self.assertIn("ROHS_CLIFF_2027_06_30", rule_ids_2)
+            self.assertIn("SVHC_ART33_ALERT", rule_ids_2)
+            summary_2 = gh_sum_2.read_text(encoding="utf-8")
+            self.assertIn("`1` EXPIRED", summary_2)
+            self.assertIn("`2` parts", summary_2)
+            self.assertIn("https://bomxml.cuhuuhoang.com/", summary_2)
+
+            # 3. XXE XML -> exit 2, verdict=ERROR
+            xxe_path = tmp_dir / "xxe.xml"
+            xxe_path.write_text(XXE_BOMB_XML, encoding="utf-8")
+            gh_out_3 = tmp_dir / "out3.txt"
+            gh_sum_3 = tmp_dir / "sum3.md"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc3 = run_action(
+                    {
+                        "INPUT_FILES": str(xxe_path),
+                        "GITHUB_OUTPUT": str(gh_out_3),
+                        "GITHUB_STEP_SUMMARY": str(gh_sum_3),
+                    },
+                    base_dir=CLI_ROOT,
+                )
+            self.assertEqual(rc3, 2)
+            outputs_3 = dict(
+                line.split("=", 1) for line in gh_out_3.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual(outputs_3["verdict"], "ERROR")
+            self.assertIn("DOCTYPE", gh_sum_3.read_text(encoding="utf-8").upper())
+
+    def test_action_yml_marketplace_metadata_and_security(self) -> None:
+        action_yml = CLI_ROOT / "action.yml"
+        self.assertTrue(action_yml.is_file(), f"Missing {action_yml}")
+        text = action_yml.read_text(encoding="utf-8")
+
+        # Validate name & description (<125 chars)
+        name_m = re.search(r'^name:\s*"([^"]+)"', text, re.MULTILINE)
+        desc_m = re.search(r'^description:\s*"([^"]+)"', text, re.MULTILINE)
+        self.assertIsNotNone(name_m)
+        self.assertIsNotNone(desc_m)
+        assert name_m is not None and desc_m is not None
+        self.assertIn("IPC-1752", name_m.group(1))
+        self.assertIn("IEC 62474", name_m.group(1))
+        self.assertLess(len(desc_m.group(1)), 125)
+        self.assertIn("RoHS", desc_m.group(1))
+        self.assertIn("SVHC", desc_m.group(1))
+
+        # Validate GitHub Marketplace branding icon & color
+        icon_m = re.search(r'^\s+icon:\s*"([^"]+)"', text, re.MULTILINE)
+        color_m = re.search(r'^\s+color:\s*"([^"]+)"', text, re.MULTILINE)
+        self.assertIsNotNone(icon_m)
+        self.assertIsNotNone(color_m)
+        assert icon_m is not None and color_m is not None
+        self.assertIn(color_m.group(1), {"white", "yellow", "blue", "green", "orange", "red", "purple", "gray-dark"})
+        self.assertIn(icon_m.group(1), {"shield", "cpu", "check-circle", "file-text", "layers", "package"})
+
+        # Verify required inputs and outputs exist
+        for inp in ("files:", "path:", "fail-on:", "sarif-output:", "json-output:", "python-version:"):
+            self.assertIn(inp, text)
+        for outp in ("verdict:", "expired-exemptions:", "cliff-2027-count:", "svhc-count:", "sarif-file:"):
+            self.assertIn(outp, text)
+
+        # Ensure no unsafe ${{ inputs.* }} interpolation inside run: shell block
+        run_idx = text.find("run: |")
+        self.assertGreater(run_idx, 0)
+        run_block = text[run_idx:]
+        self.assertNotIn("${{ inputs.", run_block)
 
 
 if __name__ == "__main__":
