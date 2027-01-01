@@ -5,7 +5,7 @@
 Screen supplier Full Material Declarations (FMDs) and compliance XMLs directly in your terminal or hardware CI/CD pipeline against **EU RoHS 3 + 2027 Annex III Exemption Expiry Cliff Radar (`(EU) 2025/2364`, `(EU) 2025/1802`, `(EU) 2025/2363`)**, **ECHA REACH SVHC (aligned through the Feb 4, 2026 253-entry Candidate List)**, **EU PFAS / EU POPs**, and optional **Custom OEM RSL CSV watchlists** — 100% locally with **zero external packages** and **zero network calls**.
 
 > **Need multi-sheet Excel (`.xlsx`) BOM Rollups, EN IEC 63000 CoC PDFs, or Supplier Chaser RFQ exports without installing Python?**  
-> Try **[BomXML Rollup](https://bomxml.cuhuuhoang.com)** — a 100% browser-local (zero-upload NDA-safe) web tool built on the same screening engine (`Free` up to 5 XMLs, `$59` Pro Unlimited, `$149` Hardware Team 5-seat packs). See also the **[2027 EU RoHS Exemption Cliff Guide](https://bomxml.cuhuuhoang.com/rohs-2027-exemption-cliff)**.
+> Try **[BomXML Rollup](https://bomxml.cuhuuhoang.com)** — a 100% browser-local (zero-upload NDA-safe) web tool built on the same screening engine (`Free` up to 5 XMLs, `$59` Pro Unlimited, `$149` Hardware Team 5-seat packs). See also the **[2027 EU RoHS Exemption Cliff Engineering Guide](docs/eu-rohs-2027-exemption-cliff.md)** and **[Web Cliff Radar Guide](https://bomxml.cuhuuhoang.com/rohs-2027-exemption-cliff)**.
 
 ---
 
