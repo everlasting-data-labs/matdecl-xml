@@ -32,6 +32,8 @@ Screen supplier Full Material Declarations (FMDs) and compliance XMLs directly i
 
 ## Installation
 
+### Option A: Python (`pip`)
+
 Requires **Python 3.10+** (zero third-party runtime dependencies):
 
 ```bash
@@ -45,6 +47,57 @@ Or run directly from source without installing anything:
 ```bash
 PYTHONPATH=src python3 -m matdecl demo
 ```
+
+### Option B: Zero-Install Hardened Docker / GHCR (Air-Gapped OEMs & EMS Factories)
+
+For electronics OEMs, EMS factories, and regulated hardware CI environments that **ban `pip install` or outbound internet access**, run the minimal multi-arch (`linux/amd64`, `linux/arm64`) `python:3.12-alpine` image (`USER 65534:65534`, `pip` stripped, `--network=none --read-only --cap-drop=ALL`):
+
+```bash
+# Scan local supplier XMLs completely offline (mount read-only)
+docker run --rm --network=none --read-only --cap-drop=ALL \
+  -v "$PWD/supplier-fmds:/work:ro" \
+  ghcr.io/everlasting-data-labs/matdecl-xml:latest \
+  scan /work --fail-on cliff-2027
+
+# Export SARIF 2.1.0 or JSON via stdout (no container write access required)
+docker run --rm --network=none --read-only --cap-drop=ALL \
+  -v "$PWD/supplier-fmds:/work:ro" \
+  ghcr.io/everlasting-data-labs/matdecl-xml:latest \
+  scan /work --format json --include-substances > bom-compliance-audit.json
+
+# Run built-in 3-fixture demo or check 2027 RoHS Annex III cliff dates offline
+docker run --rm --network=none --read-only --cap-drop=ALL \
+  ghcr.io/everlasting-data-labs/matdecl-xml:latest \
+  check-exemption 6(a) 6(c) 7(a) 7(c)-I 7(c)-V 7(c)-VI
+```
+
+#### Copy-Paste CI/CD 1-Liners (GitLab CI, Jenkins, Azure DevOps)
+
+- **GitLab CI (`.gitlab-ci.yml`):**
+  ```yaml
+  bom_compliance_gate:
+    image:
+      name: ghcr.io/everlasting-data-labs/matdecl-xml:latest
+      entrypoint: [""]
+    script:
+      - matdecl scan ./hardware/compliance-xml --fail-on cliff-2027 --format json -o bom-audit.json
+    artifacts:
+      when: always
+      paths: [bom-audit.json]
+  ```
+- **Jenkins (`Jenkinsfile`):**
+  ```groovy
+  sh 'docker run --rm --network=none --read-only --cap-drop=ALL -v "$WORKSPACE/compliance-xml:/work:ro" ghcr.io/everlasting-data-labs/matdecl-xml:latest scan /work --fail-on cliff-2027'
+  ```
+- **Azure DevOps (`azure-pipelines.yml`):**
+  ```yaml
+  - script: |
+      docker run --rm --network=none --read-only --cap-drop=ALL \
+        -v "$(Build.SourcesDirectory)/compliance-xml:/work:ro" \
+        ghcr.io/everlasting-data-labs/matdecl-xml:latest \
+        scan /work --fail-on cliff-2027 --format json > "$(Build.ArtifactStagingDirectory)/bom-audit.json"
+    displayName: "Screen IPC-1752A/B & IEC 62474 BOM XMLs (Offline)"
+  ```
 
 ---
 
