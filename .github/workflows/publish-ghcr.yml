@@ -37,7 +37,7 @@ jobs:
       - name: Extract package version
         id: ver
         run: |
-          VERSION=$(python3 -c 'import re; print(re.search(r"\"([^\"]+)\"", open("src/matdecl/_version.py").read()).group(1))')
+          VERSION=$(python3 -c 'import re; print(re.search(r"^__version__\s*=\s*\"([^\"]+)\"", open("src/matdecl/_version.py").read(), re.M).group(1))')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Build local Alpine container image
@@ -110,7 +110,7 @@ jobs:
       - name: Compute image tags from package version
         id: meta
         run: |
-          VERSION=$(python3 -c 'import re; print(re.search(r"\"([^\"]+)\"", open("src/matdecl/_version.py").read()).group(1))')
+          VERSION=$(python3 -c 'import re; print(re.search(r"^__version__\s*=\s*\"([^\"]+)\"", open("src/matdecl/_version.py").read(), re.M).group(1))')
           MAJOR_MINOR=$(echo "$VERSION" | cut -d. -f1,2)
           MAJOR=$(echo "$VERSION" | cut -d. -f1)
           SHORT_SHA="${GITHUB_SHA::7}"
